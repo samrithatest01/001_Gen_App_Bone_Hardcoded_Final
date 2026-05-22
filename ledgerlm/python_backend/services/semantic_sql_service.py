@@ -2656,17 +2656,31 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
         filters = intent.setdefault('filters', [])
         existing_cols = {f.get('column') for f in filters}
 
-        # Year
+        # Year — find ALL year values so cross-year queries ("Mar 2025 and Mar 2026")
+        # produce year IN (2025, 2026) instead of silently dropping 2026.
         if 'year' not in existing_cols:
-            yr_m = re.search(r'\b(20\d{2})\b', query)
-            if yr_m:
+            yr_matches = re.findall(r'\b(20\d{2})\b', query)
+            yr_unique = sorted(set(int(y) for y in yr_matches))
+            if len(yr_unique) == 1:
                 filters.append({
                     'column': 'year',
                     'operator': '=',
-                    'value': int(yr_m.group(1))
+                    'value': yr_unique[0]
                 })
                 logger.info(
-                    f"_inject_time_from_query: injected year={yr_m.group(1)}")
+                    f"_inject_time_from_query: injected year={yr_unique[0]}")
+            elif len(yr_unique) > 1:
+                filters.append({
+                    'column': 'year',
+                    'operator': 'IN',
+                    'value': yr_unique
+                })
+                # Add year to group_by so each year appears as its own row
+                _gb = intent.setdefault('group_by', ['region_entity'])
+                if 'year' not in _gb:
+                    intent['group_by'] = _gb + ['year']
+                logger.info(
+                    f"_inject_time_from_query: injected year IN {yr_unique}, added year to group_by")
 
         # Month — collect ALL months mentioned (longer names first to avoid partial matches).
         # When multiple months are detected, use IN operator and add month+year to group_by.

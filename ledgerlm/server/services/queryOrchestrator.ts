@@ -819,17 +819,21 @@ export class QueryOrchestrator {
 
       const filters = structuredQuery.filters || [];
       let queryYear: number | null = null;
+      let queryYears: number[] = [];   // all explicitly requested years
       let queryMonths: number[] = [];
 
       for (const f of filters) {
         const col = (f.column || '').toLowerCase();
         if (col === 'year') {
-          if (typeof f.value === 'number') {
+          if (Array.isArray(f.value)) {
+            queryYears = f.value.map(Number);
+            queryYear = Math.max(...queryYears);
+          } else if (typeof f.value === 'number') {
             queryYear = f.value;
-          } else if (Array.isArray(f.value)) {
-            queryYear = Math.max(...f.value.map(Number));
+            queryYears = [queryYear];
           } else {
             queryYear = parseInt(f.value);
+            queryYears = [queryYear];
           }
         } else if (col === 'month') {
           if (Array.isArray(f.value)) {
@@ -846,6 +850,15 @@ export class QueryOrchestrator {
 
       if (!queryYear || isNaN(queryYear)) {
         console.log(`📊 Comparison query skipped: year could not be determined from intent filters`);
+        return [];
+      }
+
+      // When the intent already carries year IN (2025, 2026), the primary query
+      // returns all requested years in a single result set (GROUP BY year).
+      // No additional comparison queries are needed — returning here avoids
+      // duplicating those rows in the evidence output.
+      if (queryYears.length >= 2) {
+        console.log(`📊 Comparison query skipped: year IN (${queryYears.join(', ')}) already handled by primary query`);
         return [];
       }
 
