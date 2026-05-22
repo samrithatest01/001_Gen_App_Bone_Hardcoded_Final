@@ -3416,6 +3416,7 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
         # ── return_all mode: collect EVERY distinct calc name that fires ──────
         if return_all:
             seen_names: Dict[str, Any] = {}  # calc_name → calc dict (dedup)
+            matched_trigger_for: Dict[str, str] = {}  # calc_name → trigger text
             for trigger, calc_name in sorted_triggers:
                 if trigger in query_lower and calc_name not in seen_names:
                     # Look up full calc object
@@ -3425,6 +3426,20 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                             break
                     else:
                         seen_names[calc_name] = {"calculation_name": calc_name, "triggered_by": trigger}
+                    matched_trigger_for[calc_name] = trigger
+
+            # Remove any calc whose trigger is a strict substring of another matched trigger.
+            # e.g. "direct cost" (11 chars) must not fire alongside "other direct cost" (16 chars)
+            # because "direct cost" IN "other direct cost" — the longer match is more specific.
+            all_matched_triggers = list(matched_trigger_for.values())
+            names_to_drop = [
+                name for name, trig in matched_trigger_for.items()
+                if any(trig != other_trig and trig in other_trig
+                       for other_trig in all_matched_triggers)
+            ]
+            for name in names_to_drop:
+                seen_names.pop(name, None)
+
             return list(seen_names.values())
 
         # ── normal mode: return first match (existing behaviour) ──────────────
@@ -5593,6 +5608,15 @@ Return a JSON object with:
         _cost_class_currency = detect_currency(query)
         _cost_class_amt_col = get_amount_column(_cost_class_currency)
 
+        # Map CostCategory_Class display name → compile_calculation_sql key
+        _cost_class_to_calc = {
+            'Other Direct Cost': 'other direct cost',
+            'Travel Cost':       'travel cost',
+            'Resource Cost':     'resource cost',
+            'Corporate Cost':    'indirect cost',
+        }
+        _use_calc = _cost_class_to_calc.get(cost_class, cost_class.lower())
+
         intent = {
             'query_type':
             'aggregation',
@@ -5618,7 +5642,12 @@ Return a JSON object with:
             'limit':
             100,
             'currency':
-            _cost_class_currency
+            _cost_class_currency,
+            # Belt-and-suspenders: pre-set use_calculation so compile_sql
+            # dispatches directly to the right builder and skips multi-metric
+            # detection (which would otherwise match 'direct cost' as a
+            # substring of 'other direct cost' and fire _build_direct_cost_sql).
+            'use_calculation': _use_calc,
         }
 
         year_match = re.search(r'\b(20\d{2})\b', query)
@@ -11641,9 +11670,15 @@ Return a JSON object with:
             # This must fire BEFORE the single-calc use_calculation dispatch.
             # Fallback: detect from original_query in case multi_metric_calcs was
             # dropped during the Node.js intent round-trip.
+            # SKIP when use_calculation is already pre-set by a fast-path builder
+            # (e.g. _build_cost_class_intent sets it to 'other direct cost') —
+            # substring detection would otherwise fire both 'Other Direct Cost'
+            # AND 'Direct Cost' for the same query, producing a merged table with
+            # incorrect Travel Cost rows from _build_direct_cost_sql.
             # ================================================================
             _multi_calcs = intent.get('multi_metric_calcs', [])
-            if not _multi_calcs and not is_nemko:
+            _pre_calc_for_multi = intent.get('use_calculation', '')
+            if not _multi_calcs and not is_nemko and not _pre_calc_for_multi:
                 _orig_q = intent.get('original_query', '')
                 if _orig_q:
                     _all_m = self.get_matching_calculation(
