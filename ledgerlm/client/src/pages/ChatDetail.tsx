@@ -1118,9 +1118,12 @@ export default function ChatDetail() {
                                     // Shared markdown component map for both splits
                                     const mdComponents = {
                                       table: ({ node }: any) => {
-                                        // Suppress AI-reproduced tables when the proper
-                                        // interactive table is already rendered separately.
-                                        if (hasMetaTableEarly) return null;
+                                        // Suppress AI-reproduced tables only when the
+                                        // InteractiveDataTable is already rendered inline
+                                        // at the placeholder split point. When splitFound
+                                        // is false the placeholder was not reproduced by
+                                        // the AI, so let the markdown tables render here.
+                                        if (hasMetaTableEarly && splitFound) return null;
                                         const { headers, rows } = extractTableData(node);
                                         if (headers.length > 0 && rows.length > 0) {
                                           return (
