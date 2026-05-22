@@ -2652,10 +2652,93 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
         skips 'specific' time_scope (assuming the LLM already parsed it).
         This fills that gap so "for mar 2025" becomes year=2025, month=3 in the filters.
         Only adds a filter if that column is not already present.
+
+        Cross-year, cross-month queries ("Jan 2025 and Mar 2026"):
+          Extracts ordered (month, year) pairs in appearance order. When the pairs have
+          DIFFERENT months, a Cartesian `year IN (...) AND month IN (...)` would return
+          wrong rows (e.g. Mar 2025 and Jan 2026 that were never asked for). Instead we
+          emit a single __raw__ OR filter: (year=2025 AND month=1) OR (year=2026 AND month=3).
         """
         filters = intent.setdefault('filters', [])
         existing_cols = {f.get('column') for f in filters}
 
+        _MONTH_MAP = {
+            'january': 1, 'february': 2, 'march': 3, 'april': 4,
+            'may': 5, 'june': 6, 'july': 7, 'august': 8,
+            'september': 9, 'october': 10, 'november': 11, 'december': 12,
+            'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4,
+            'jun': 6, 'jul': 7, 'aug': 8, 'sep': 9,
+            'oct': 10, 'nov': 11, 'dec': 12,
+        }
+
+        # Build ordered (month_num, year) pairs by scanning the query left-to-right.
+        # Pattern: optional month-name immediately before OR after the 4-digit year.
+        #   e.g. "Jan 2025", "2025 January", "march 2026"
+        _month_names_sorted = sorted(_MONTH_MAP.keys(), key=lambda x: -len(x))
+        _month_pattern = '|'.join(_month_names_sorted)
+        _pair_pattern = re.compile(
+            r'\b(?:(' + _month_pattern + r')[a-z]*\s+(20\d{2})|(20\d{2})\s+(' + _month_pattern + r')[a-z]*)\b',
+            re.IGNORECASE
+        )
+        _ordered_pairs: list = []
+        _seen_pair_set: set = set()
+        for m in _pair_pattern.finditer(query):
+            if m.group(1) and m.group(2):
+                mnum = _MONTH_MAP.get(m.group(1).lower()[:3]) or _MONTH_MAP.get(m.group(1).lower())
+                year = int(m.group(2))
+            else:
+                mnum = _MONTH_MAP.get(m.group(4).lower()[:3]) or _MONTH_MAP.get(m.group(4).lower())
+                year = int(m.group(3))
+            if mnum and (mnum, year) not in _seen_pair_set:
+                _ordered_pairs.append((mnum, year))
+                _seen_pair_set.add((mnum, year))
+
+        if len(_ordered_pairs) >= 2 and 'year' not in existing_cols and 'month' not in existing_cols:
+            _pair_months = [p[0] for p in _ordered_pairs]
+            _pair_years  = [p[1] for p in _ordered_pairs]
+            _months_differ = len(set(_pair_months)) > 1
+            _years_differ  = len(set(_pair_years))  > 1
+
+            if _months_differ and _years_differ:
+                # True cross-month cross-year: must use OR to avoid Cartesian product.
+                # e.g. "Jan 2025 and Mar 2026" → (year=2025 AND month=1) OR (year=2026 AND month=3)
+                _clauses = ' OR '.join(
+                    f'(year = {y} AND month = {m})' for m, y in _ordered_pairs
+                )
+                filters.append({
+                    'column': '__raw__',
+                    'operator': 'RAW',
+                    'value': f'({_clauses})'
+                })
+                _gb = intent.setdefault('group_by', ['region_entity'])
+                for _col in ['month', 'year']:
+                    if _col not in _gb:
+                        _gb = _gb + [_col]
+                intent['group_by'] = _gb
+                logger.info(
+                    f"_inject_time_from_query: cross-month cross-year pairs {_ordered_pairs} "
+                    f"→ raw OR filter to avoid Cartesian product"
+                )
+                intent['filters'] = filters
+                return intent
+
+            elif not _months_differ:
+                # Same month, different years: "Mar 2025 and Mar 2026"
+                # Safe to use year IN (...) AND month = N  (no Cartesian issue)
+                _yr_unique = sorted(set(_pair_years))
+                filters.append({'column': 'year', 'operator': 'IN', 'value': _yr_unique})
+                filters.append({'column': 'month', 'operator': '=', 'value': _pair_months[0]})
+                _gb = intent.setdefault('group_by', ['region_entity'])
+                if 'year' not in _gb:
+                    intent['group_by'] = _gb + ['year']
+                logger.info(
+                    f"_inject_time_from_query: same-month multi-year pairs {_ordered_pairs} "
+                    f"→ year IN {_yr_unique}, month={_pair_months[0]}"
+                )
+                intent['filters'] = filters
+                return intent
+
+        # ── Single period or fallback path ─────────────────────────────────────────
         # Year — find ALL year values so cross-year queries ("Mar 2025 and Mar 2026")
         # produce year IN (2025, 2026) instead of silently dropping 2026.
         if 'year' not in existing_cols:
@@ -2675,7 +2758,6 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                     'operator': 'IN',
                     'value': yr_unique
                 })
-                # Add year to group_by so each year appears as its own row
                 _gb = intent.setdefault('group_by', ['region_entity'])
                 if 'year' not in _gb:
                     intent['group_by'] = _gb + ['year']
@@ -2683,16 +2765,7 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                     f"_inject_time_from_query: injected year IN {yr_unique}, added year to group_by")
 
         # Month — collect ALL months mentioned (longer names first to avoid partial matches).
-        # When multiple months are detected, use IN operator and add month+year to group_by.
         if 'month' not in existing_cols:
-            _MONTH_MAP = {
-                'january': 1, 'february': 2, 'march': 3, 'april': 4,
-                'may': 5, 'june': 6, 'july': 7, 'august': 8,
-                'september': 9, 'october': 10, 'november': 11, 'december': 12,
-                'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4,
-                'jun': 6, 'jul': 7, 'aug': 8, 'sep': 9,
-                'oct': 10, 'nov': 11, 'dec': 12,
-            }
             q_lower = query.lower()
             _seen_months: set = set()
             for mname, mnum in sorted(_MONTH_MAP.items(), key=lambda x: -len(x[0])):
@@ -2713,7 +2786,6 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                     'operator': 'IN',
                     'value': _detected_months
                 })
-                # Auto-add month and year to group_by so each month appears as its own row
                 _gb = intent.setdefault('group_by', ['region_entity'])
                 if 'month' not in _gb:
                     intent['group_by'] = ['month'] + _gb
@@ -8090,6 +8162,12 @@ Return a JSON object with:
 
             if col in skip_columns:
                 continue  # Skip columns that the calculation handles internally
+
+            # __raw__ filters contain a pre-built SQL condition (no params).
+            # Used for cross-month cross-year OR pairs to avoid Cartesian products.
+            if col == '__raw__' and op == 'RAW' and isinstance(val, str):
+                where_parts.append(val)
+                continue
 
             if col == 'region_entity' and isinstance(val, str):
                 val = val.upper()
