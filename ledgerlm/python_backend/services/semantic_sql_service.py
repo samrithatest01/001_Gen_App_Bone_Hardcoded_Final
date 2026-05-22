@@ -10183,9 +10183,108 @@ Return a JSON object with:
         entity_col = next(
             (c for c in _group_cols if c not in _time_cols), 'region_entity'
         )
-        logger.info(f"Budget Entity: using entity_col={entity_col} for JOIN (group_by={group_by_clause})")
+        # Multi-month comparison: "compare Jan and Feb" → month is in group_by.
+        # Requires window-function YTD capacity so each month gets its own
+        # correct cumulative sum (Jan→SUM(Jan)/1, Feb→SUM(Jan+Feb)/2) rather
+        # than SUM(all)/max_month which would produce 4 rows (cartesian product).
+        is_multi_month = 'month' in _group_cols
+        logger.info(
+            f"Budget Entity: entity_col={entity_col}, group_by={group_by_clause}, is_multi_month={is_multi_month}"
+        )
 
-        sql = f"""
+        if is_multi_month:
+            # For month-comparison queries, each month needs its own YTD divisor.
+            # Use a window SUM ordered by month to get the running cumulative capacity,
+            # then divide by month::int so Jan→÷1, Feb→÷2, etc.
+            # Revenue CTE uses the original where_parts (month IN (1,2)) so both
+            # months have their own revenue row after GROUP BY entity, month.
+            original_where_clause = self._embed_params_in_where(
+                where_parts, params)
+
+            sql = f"""
+            WITH offshore_raw AS (
+                SELECT
+                    {select_cols},
+                    SUM(capacity) as cap_sum
+                FROM cube_fact_data
+                WHERE {ytd_where_clause_with_values}
+                  AND cost_category = 'GB Wise END Capacity'
+                  AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                  AND LOWER(TRIM(resource_type)) = 'internal'
+                  AND UPPER(TRIM(sector)) != 'INTERNAL'
+                  AND service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE')
+                GROUP BY {group_by_clause}
+            ),
+            offshore_avg AS (
+                SELECT
+                    {entity_col},
+                    month,
+                    SUM(cap_sum) OVER (
+                        PARTITION BY {entity_col}
+                        ORDER BY month::int
+                        ROWS UNBOUNDED PRECEDING
+                    ) / NULLIF(month::int, 0) as offshore_avg_cap,
+                    month::int as month_count
+                FROM offshore_raw
+            ),
+            outsourcing_raw AS (
+                SELECT
+                    {select_cols},
+                    SUM(capacity) as cap_sum
+                FROM cube_fact_data
+                WHERE {outsourcing_ytd_where_clause_with_values}
+                  AND cost_category = 'GB Wise END Capacity'
+                  AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                  AND LOWER(TRIM(resource_type)) = 'external'
+                  AND service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE')
+                  AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                GROUP BY {group_by_clause}
+            ),
+            outsourcing_avg AS (
+                SELECT
+                    {entity_col},
+                    month,
+                    SUM(cap_sum) OVER (
+                        PARTITION BY {entity_col}
+                        ORDER BY month::int
+                        ROWS UNBOUNDED PRECEDING
+                    ) / NULLIF(month::int, 0) as outsourcing_avg_cap,
+                    month::int as month_count
+                FROM outsourcing_raw
+            ),
+            revenue AS (
+                SELECT
+                    {select_cols},
+                    SUM({amt_col}) / 1000000.0 as revenue_millions
+                FROM cube_fact_data
+                WHERE {original_where_clause}
+                  AND cost_category = 'Revenue Summary'
+                GROUP BY {group_by_clause}
+            )
+            SELECT
+                r.{entity_col},
+                r.month,
+                ROUND(r.revenue_millions::numeric, {rounding}) as revenue_millions,
+                ROUND(COALESCE(o.offshore_avg_cap, 0)::numeric, {rounding}) as avg_offshore_cap,
+                ROUND(COALESCE(ou.outsourcing_avg_cap, 0)::numeric, {rounding}) as avg_outsourcing_cap,
+                ROUND((COALESCE(o.offshore_avg_cap, 0) + COALESCE(ou.outsourcing_avg_cap, 0))::numeric, {rounding}) as avg_total_capacity,
+                COALESCE(o.month_count, 1) as months_used,
+                ROUND(
+                    ((r.revenue_millions * 1000000.0) / NULLIF(COALESCE(o.offshore_avg_cap, 0) + COALESCE(ou.outsourcing_avg_cap, 0), 0)) / NULLIF(r.month::int, 0),
+                    {rounding}
+                ) as budget_per_avg_capacity
+            FROM revenue r
+            LEFT JOIN offshore_avg o
+                ON r.{entity_col} = o.{entity_col} AND r.month::int = o.month_count
+            LEFT JOIN outsourcing_avg ou
+                ON r.{entity_col} = ou.{entity_col} AND r.month::int = ou.month_count
+            ORDER BY r.month::int ASC, budget_per_avg_capacity DESC
+        """
+            logger.info(
+                f"Generated Budget per Avg Capacity Entity SQL (MULTI-MONTH comparison, window YTD)"
+            )
+        else:
+            sql = f"""
             WITH offshore_avg AS (
                 -- Avg Offshore = SUM(capacity YTD) / max_month (filter month number)
                 -- Fixed: uses literal max_month so MS/GB snapshot views avg correctly
@@ -10245,9 +10344,9 @@ Return a JSON object with:
             LEFT JOIN outsourcing_avg ou ON r.{entity_col} = ou.{entity_col}
             ORDER BY budget_per_avg_capacity DESC
         """
-        logger.info(
-            f"Generated Budget per Avg Capacity Entity SQL (Revenue MTD / Avg Cap YTD / {max_month} months)"
-        )
+            logger.info(
+                f"Generated Budget per Avg Capacity Entity SQL (Revenue MTD / Avg Cap YTD / {max_month} months)"
+            )
         sql = sql.replace('%', '%%')
         return {
             'success': True,
