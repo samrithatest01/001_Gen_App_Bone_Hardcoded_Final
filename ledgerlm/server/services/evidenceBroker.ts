@@ -1502,6 +1502,22 @@ export class EvidenceBroker {
         label: "Billing Utilisation",
         type: "percentage",
       },
+      sx_internal_utilization_pct: {
+        label: "SX Internal Utilisation",
+        type: "percentage",
+      },
+      sx_outsourcing_utilization_pct: {
+        label: "SX Outsourcing Utilisation",
+        type: "percentage",
+      },
+      ms_internal_utilization_pct: {
+        label: "MS Internal Utilisation",
+        type: "percentage",
+      },
+      ms_outsourcing_utilization_pct: {
+        label: "MS Outsourcing Utilisation",
+        type: "percentage",
+      },
       attrition_pct: { label: "Attrition %", type: "percentage" },
       month_attrition: { label: "Attritions (Month)", type: "count" },
       ytd_attrition: { label: "Attritions (YTD)", type: "count" },
@@ -2611,6 +2627,10 @@ export class EvidenceBroker {
       budget_per_avg_capacity_entity: "Budget Per Avg Capacity (USD/head)",
       pyramid_mix: "Pyramid Mix (%)",
       billing_utilization: "Billing Utilization (%)",
+      sx_internal_utilization: "SX Internal Utilisation (%)",
+      sx_outsourcing_utilization: "SX Outsourcing Utilisation (%)",
+      ms_internal_utilization: "MS Internal Utilisation (%)",
+      ms_outsourcing_utilization: "MS Outsourcing Utilisation (%)",
       resource_cost: "Resource Cost (USD)",
       travel_cost:
         'Travel Cost (USD) — sub-categories use Bosch naming: "Offshore (T)" = offshore travel cost, "Onsite (T)" = onsite travel cost',

@@ -425,6 +425,32 @@ METRIC_CATALOG = {
         "cost_category": "Billing Utilization Summary"
     },
 
+    "sx_outsourcing_utilization": {
+        "builder": "_build_sx_outsourcing_utilization_sql",
+        "description": "SX Outsourcing Utilization % = Billed Capacity / Available Capacity * 100, filtered to New Service Area=SX and Resource Type=External",
+        "examples": [
+            "sx outsourcing utilization", "sx outsourcing utilization %",
+            "sx outsourcing utilization percentage", "sx outsourcing billing utilization",
+            "sx external utilization", "outsourcing utilization sx",
+            "sx outsourcing util"
+        ],
+        "column_used": "billed_capacity, allocated_capacity",
+        "cost_category": "Billing Utilization Summary"
+    },
+
+    "ms_outsourcing_utilization": {
+        "builder": "_build_ms_outsourcing_utilization_sql",
+        "description": "MS Outsourcing Utilization % = Billed Capacity / Available Capacity * 100, filtered to New Service Area=MS and Resource Type=External",
+        "examples": [
+            "ms outsourcing utilization", "ms outsourcing utilization %",
+            "ms outsourcing utilization percentage", "ms outsourcing billing utilization",
+            "ms external utilization", "outsourcing utilization ms",
+            "ms outsourcing util"
+        ],
+        "column_used": "billed_capacity, allocated_capacity",
+        "cost_category": "Billing Utilization Summary"
+    },
+
     # Revenue Metrics
     "revenue": {
         "builder": "_build_revenue_sql",
@@ -3404,7 +3430,17 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
             'other direct cost breakdown': 'Other Direct Cost',
             'other direct cost': 'Other Direct Cost',
             'other direct expense': 'Other Direct Cost',
-            'other direct expenses': 'Other Direct Cost'
+            'other direct expenses': 'Other Direct Cost',
+            'sx outsourcing utilization %': 'SX Outsourcing Utilization',
+            'sx outsourcing utilization percentage': 'SX Outsourcing Utilization',
+            'sx outsourcing utilization': 'SX Outsourcing Utilization',
+            'sx outsourcing util': 'SX Outsourcing Utilization',
+            'sx external utilization': 'SX Outsourcing Utilization',
+            'ms outsourcing utilization %': 'MS Outsourcing Utilization',
+            'ms outsourcing utilization percentage': 'MS Outsourcing Utilization',
+            'ms outsourcing utilization': 'MS Outsourcing Utilization',
+            'ms outsourcing util': 'MS Outsourcing Utilization',
+            'ms external utilization': 'MS Outsourcing Utilization'
         }
 
         # Sort triggers by length (longest first) to match more specific triggers first
@@ -7577,6 +7613,14 @@ Return a JSON object with:
                     return self._build_ms_internal_utilization_sql(
                         where_parts, params, select_cols, group_by_clause,
                         rounding or 2)
+                elif catalog_key == 'sx_outsourcing_utilization':
+                    return self._build_sx_outsourcing_utilization_sql(
+                        where_parts, params, select_cols, group_by_clause,
+                        rounding or 2)
+                elif catalog_key == 'ms_outsourcing_utilization':
+                    return self._build_ms_outsourcing_utilization_sql(
+                        where_parts, params, select_cols, group_by_clause,
+                        rounding or 2)
                 elif catalog_key == 'revenue':
                     return self._build_revenue_sql(where_parts, params,
                                                    select_cols,
@@ -7674,6 +7718,14 @@ Return a JSON object with:
             if 'ebit' in calc_name_lower:
                 return self._build_ebit_sql(where_parts, params, select_cols,
                                             group_by_clause, rounding or 2, amt_col)
+
+            elif 'sx outsourcing' in calc_name_lower and 'utiliz' in calc_name_lower:
+                return self._build_sx_outsourcing_utilization_sql(
+                    where_parts, params, select_cols, group_by_clause, rounding or 2)
+
+            elif 'ms outsourcing' in calc_name_lower and 'utiliz' in calc_name_lower:
+                return self._build_ms_outsourcing_utilization_sql(
+                    where_parts, params, select_cols, group_by_clause, rounding or 2)
 
             elif 'billing utilization' in calc_name_lower or 'utilization' in calc_name_lower:
                 billing_cost_cat = 'Billing Utilization Summary'
@@ -8514,6 +8566,100 @@ Return a JSON object with:
             'sql': sql,
             'params': extra_params,
             'calculation_type': 'ms_internal_utilization'
+        }
+
+    def _build_sx_outsourcing_utilization_sql(
+            self,
+            where_parts: List[str],
+            params: List,
+            select_cols: str,
+            group_by_clause: str,
+            rounding: int,
+    ) -> Dict[str, Any]:
+        """SX Outsourcing Utilization % — same formula as billing utilization,
+        hardcoded to New Service Area = 'SX' and Resource Type = 'External'.
+        Uses cost_category = 'Billing Utilization Summary'.
+        """
+        extra_where = list(where_parts) + [
+            "TRIM(cost_category) = %s",
+            "new_service_area = %s",
+            "resource_type = %s",
+        ]
+        extra_params = list(params) + ['Billing Utilization Summary', 'SX', 'External']
+        where_clause = " AND ".join(extra_where)
+        group_by_sql = f"GROUP BY {group_by_clause}" if group_by_clause else ""
+        order_by_sql = "ORDER BY sx_outsourcing_utilization_pct DESC" if group_by_clause else ""
+        select_prefix = f"{select_cols}," if select_cols else ""
+        sql = f"""
+            SELECT
+                {select_prefix}
+                ROUND(
+                    100.0 * SUM(billed_capacity) / NULLIF(
+                        SUM(allocated_capacity) + SUM(not_allocated_capacity)
+                        + SUM(ms_capacity) + SUM(vkm_capacity)
+                        - SUM(non_linear_capacity),
+                        0
+                    ),
+                    {rounding}
+                ) AS sx_outsourcing_utilization_pct
+            FROM cube_fact_data
+            WHERE {where_clause}
+            {group_by_sql}
+            {order_by_sql}
+        """
+        logger.info("Generated SX Outsourcing Utilization % SQL (new_service_area=SX, resource_type=External)")
+        return {
+            'success': True,
+            'sql': sql,
+            'params': extra_params,
+            'calculation_type': 'sx_outsourcing_utilization'
+        }
+
+    def _build_ms_outsourcing_utilization_sql(
+            self,
+            where_parts: List[str],
+            params: List,
+            select_cols: str,
+            group_by_clause: str,
+            rounding: int,
+    ) -> Dict[str, Any]:
+        """MS Outsourcing Utilization % — same formula as billing utilization,
+        hardcoded to New Service Area = 'MS' and Resource Type = 'External'.
+        Uses cost_category = 'Billing Utilization Summary'.
+        """
+        extra_where = list(where_parts) + [
+            "TRIM(cost_category) = %s",
+            "new_service_area = %s",
+            "resource_type = %s",
+        ]
+        extra_params = list(params) + ['Billing Utilization Summary', 'MS', 'External']
+        where_clause = " AND ".join(extra_where)
+        group_by_sql = f"GROUP BY {group_by_clause}" if group_by_clause else ""
+        order_by_sql = "ORDER BY ms_outsourcing_utilization_pct DESC" if group_by_clause else ""
+        select_prefix = f"{select_cols}," if select_cols else ""
+        sql = f"""
+            SELECT
+                {select_prefix}
+                ROUND(
+                    100.0 * SUM(billed_capacity) / NULLIF(
+                        SUM(allocated_capacity) + SUM(not_allocated_capacity)
+                        + SUM(ms_capacity) + SUM(vkm_capacity)
+                        - SUM(non_linear_capacity),
+                        0
+                    ),
+                    {rounding}
+                ) AS ms_outsourcing_utilization_pct
+            FROM cube_fact_data
+            WHERE {where_clause}
+            {group_by_sql}
+            {order_by_sql}
+        """
+        logger.info("Generated MS Outsourcing Utilization % SQL (new_service_area=MS, resource_type=External)")
+        return {
+            'success': True,
+            'sql': sql,
+            'params': extra_params,
+            'calculation_type': 'ms_outsourcing_utilization'
         }
 
     def _build_available_capacity_sql(self, where_parts: List[str],
@@ -11836,6 +11982,8 @@ Return a JSON object with:
                 # corporate cost, resource cost, travel cost, etc.
                 # ----------------------------------------------------------------
                 _cost_keyword_map = [
+                    (['sx outsourcing utilization', 'sx outsourcing util', 'sx external utilization'], 'sx outsourcing utilization'),
+                    (['ms outsourcing utilization', 'ms outsourcing util', 'ms external utilization'], 'ms outsourcing utilization'),
                     (['corporate cost', 'corporate costs', 'indirect cost', 'indirect expense', 'indirect expenses'], 'indirect cost'),
                     (['resource cost', 'resource costs', 'resource expense', 'resource expenses'], 'resource cost'),
                     (['travel cost', 'travel costs', 'travel expense', 'travel expenses'], 'travel cost'),
