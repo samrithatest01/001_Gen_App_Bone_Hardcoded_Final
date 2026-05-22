@@ -10196,8 +10196,31 @@ Return a JSON object with:
             # For month-comparison queries, each month needs its own YTD divisor.
             # Use a window SUM ordered by month to get the running cumulative capacity,
             # then divide by month::int so Jan→÷1, Feb→÷2, etc.
-            # Revenue CTE uses the original where_parts (month IN (1,2)) so both
-            # months have their own revenue row after GROUP BY entity, month.
+            # Revenue CTE uses the original where_parts (month IN (1,3)) so only the
+            # requested months have revenue rows.
+            #
+            # CRITICAL: the capacity CTEs must cover ALL months 1..max_month so
+            # the window running-sum includes every intermediate month.
+            # Example: Jan+Mar query has month IN (1,3) but March's YTD needs
+            # Jan+Feb+Mar — February must be present for the window sum to be correct.
+            # We replace the month IN clause with the full contiguous range 1..max_month.
+            full_month_list_str = ', '.join(
+                [f"'{m}'" for m in range(1, max_month + 1)])
+            import re as _re
+            def _expand_to_full_ytd(where_clause: str) -> str:
+                return _re.sub(
+                    r"month\s+IN\s+\([^)]+\)",
+                    f"month IN ({full_month_list_str})",
+                    where_clause,
+                    flags=_re.IGNORECASE,
+                )
+            full_ytd_where = _expand_to_full_ytd(ytd_where_clause_with_values)
+            full_outsourcing_ytd_where = _expand_to_full_ytd(
+                outsourcing_ytd_where_clause_with_values)
+            logger.info(
+                f"Budget Entity multi-month: expanded capacity filter to months 1..{max_month}"
+            )
+
             original_where_clause = self._embed_params_in_where(
                 where_parts, params)
 
@@ -10207,7 +10230,7 @@ Return a JSON object with:
                     {select_cols},
                     SUM(capacity) as cap_sum
                 FROM cube_fact_data
-                WHERE {ytd_where_clause_with_values}
+                WHERE {full_ytd_where}
                   AND cost_category = 'GB Wise END Capacity'
                   AND LOWER(TRIM(onsite_offshore)) = 'offshore'
                   AND LOWER(TRIM(resource_type)) = 'internal'
@@ -10232,7 +10255,7 @@ Return a JSON object with:
                     {select_cols},
                     SUM(capacity) as cap_sum
                 FROM cube_fact_data
-                WHERE {outsourcing_ytd_where_clause_with_values}
+                WHERE {full_outsourcing_ytd_where}
                   AND cost_category = 'GB Wise END Capacity'
                   AND LOWER(TRIM(onsite_offshore)) = 'offshore'
                   AND LOWER(TRIM(resource_type)) = 'external'
