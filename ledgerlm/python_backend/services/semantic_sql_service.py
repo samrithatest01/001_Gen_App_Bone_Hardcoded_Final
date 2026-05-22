@@ -3290,6 +3290,7 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
             'revenue per capacity': 'Budget per Capacity',
             'budget efficiency': 'Budget per Capacity',
             # New WW KPIs
+            'world wide budget': 'Budget Total WW',
             'offshore budget': 'Budget Offshore',
             'budget offshore': 'Budget Offshore',
             'offshore revenue': 'Budget Offshore',
@@ -7797,6 +7798,7 @@ Return a JSON object with:
                     or 2, amt_col, currency_label)
 
             elif ('worldwide budget' in calc_name_lower
+                  or 'world wide budget' in calc_name_lower
                   or 'ww budget' in calc_name_lower
                   or 'global budget' in calc_name_lower
                   or 'budget musd' in calc_name_lower
@@ -11935,7 +11937,7 @@ Return a JSON object with:
                 _is_budget_query = bool(
                     re.search(r'\bbudget\b', _q_lower)
                 ) and not any(kw in _q_lower for kw in [
-                    'worldwide budget', 'ww budget', 'global budget',
+                    'worldwide budget', 'world wide budget', 'ww budget', 'global budget',
                     'budget musd worldwide', 'ww budget total',
                     'vs actual', 'actual vs', 'vs plan', 'plan vs',
                     'budget plan', 'budget forecast', 'forecast budget',
