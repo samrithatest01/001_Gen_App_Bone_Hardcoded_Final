@@ -2169,16 +2169,15 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                     except (ValueError, TypeError):
                         pass
 
-            # Check for month IN (...) - extract max month from the IN clause
+            # Check for month IN (...) - extract max month AND expand to full
+            # contiguous range so intermediate months are never missing from YTD sums.
+            # e.g. month IN (1, 3)  →  month IN (1, 2, 3)  (Feb included)
             if 'month' in part_lower and ' in' in part_lower:
-                # Split on 'IN' case-insensitively and get the part with parentheses
                 in_split = re.split(r'\bIN\b', part, flags=re.IGNORECASE)
                 if len(in_split) > 1:
-                    # Extract only numbers from inside the parentheses
                     paren_match = re.search(r'\(([^)]+)\)', in_split[1])
                     if paren_match:
                         paren_content = paren_match.group(1)
-                        # Extract all numbers (1-2 digits for months)
                         literal_months = re.findall(r"['\"]?(\d{1,2})['\"]?",
                                                     paren_content)
                         if literal_months:
@@ -2189,13 +2188,20 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                                 ]
                                 if extracted_months:
                                     max_month = max(extracted_months)
+                                    month_list = list(range(1, max_month + 1))
+                                    month_list_str = ', '.join(
+                                        [f"'{m}'" for m in month_list])
+                                    new_where_parts.append(
+                                        f"month IN ({month_list_str})")
+                                    params_consumed += placeholders_in_part
                                     logger.info(
-                                        f"Detected max_month={max_month} from literal IN clause: {paren_content}"
+                                        f"Expanded IN clause to contiguous range: "
+                                        f"max_month={max_month}, month IN {month_list}"
                                     )
+                                    continue
                             except (ValueError, TypeError):
                                 pass
                         elif placeholders_in_part > 0:
-                            # Placeholders in IN clause - extract from params
                             month_params = params[
                                 params_consumed:params_consumed +
                                 placeholders_in_part]
@@ -2206,9 +2212,17 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                                 ]
                                 if extracted_months:
                                     max_month = max(extracted_months)
+                                    month_list = list(range(1, max_month + 1))
+                                    month_list_str = ', '.join(
+                                        [f"'{m}'" for m in month_list])
+                                    new_where_parts.append(
+                                        f"month IN ({month_list_str})")
+                                    params_consumed += placeholders_in_part
                                     logger.info(
-                                        f"Detected max_month={max_month} from placeholder IN clause"
+                                        f"Expanded placeholder IN clause to contiguous range: "
+                                        f"max_month={max_month}, month IN {month_list}"
                                     )
+                                    continue
                             except (ValueError, TypeError):
                                 pass
 
@@ -2295,6 +2309,29 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                 params_offset += placeholders
 
         return new_parts, new_params, max_month
+
+    def _extract_requested_month_values(self,
+                                        where_parts: List[str]) -> List[int]:
+        """Return the originally requested month integers from where_parts (before any YTD expansion).
+
+        Used by avg builders in comparison mode so the final output filter can
+        restrict rows back to only the user-requested months after the window
+        function has accumulated the full YTD range.
+        """
+        for part in where_parts:
+            part_lower = part.lower()
+            if 'month' not in part_lower:
+                continue
+            m = re.search(r"month\s+IN\s*\(([^)]+)\)", part, re.IGNORECASE)
+            if m:
+                vals = re.findall(r"['\"]?(\d{1,2})['\"]?", m.group(1))
+                return sorted(
+                    set(int(v) for v in vals if 1 <= int(v) <= 12))
+            m = re.search(r"month\s*=\s*['\"]?(\d{1,2})['\"]?", part,
+                          re.IGNORECASE)
+            if m:
+                return [int(m.group(1))]
+        return []
 
     def detect_plan_type(self,
                          query: str,
@@ -9064,6 +9101,9 @@ Return a JSON object with:
         - Outsourcing = External + OFFSHORE, excluding Corporate service areas
         - Total = Avg Offshore + Avg Outsourcing
         """
+        # Save original requested months BEFORE YTD expansion
+        requested_months = self._extract_requested_month_values(where_parts)
+
         ytd_where_parts, ytd_params, max_month = self._expand_month_filter_for_ytd(
             where_parts, params)
 
@@ -9079,62 +9119,120 @@ Return a JSON object with:
             ytd_where_parts, ytd_params)
         ytd_where_clause = " AND ".join(ytd_no_sector_parts)
 
-        sql = f"""
-            SELECT 
-                {select_cols},
-                ROUND(SUM(CASE 
-                    WHEN LOWER(TRIM(resource_type)) = 'internal'
-                    AND LOWER(TRIM(onsite_offshore)) = 'offshore'
-                    AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
-                    {sector_inline}
-                    AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
-                    THEN capacity ELSE 0 
-                END)::numeric / NULLIF({max_month}, 0), {rounding}) as offshore_capacity,
-                ROUND(SUM(CASE 
-                    WHEN LOWER(TRIM(resource_type)) = 'external'
-                    AND LOWER(TRIM(onsite_offshore)) = 'offshore'
-                    AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
-                    AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
-                    THEN capacity ELSE 0 
-                END)::numeric / NULLIF({max_month}, 0), {rounding}) as outsourcing_capacity,
-                ROUND(
-                    100.0 * SUM(CASE 
+        _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+        is_comparison_month = 'month' in _group_cols_list
+        entity_cols = [c for c in _group_cols_list if c != 'month']
+        entity_cols_str = ', '.join(entity_cols) if entity_cols else 'region_entity'
+        requested_months_filter = ', '.join(
+            str(m) for m in requested_months) if requested_months else str(max_month)
+
+        if is_comparison_month:
+            # Multi-month comparison: window running sum per entity for each capacity type,
+            # then compute the mix ratio from accumulated YTD values.
+            sql = f"""
+                WITH raw AS (
+                    SELECT
+                        {select_cols},
+                        SUM(CASE
+                            WHEN LOWER(TRIM(resource_type)) = 'internal'
+                            AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                            AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
+                            {sector_inline}
+                            AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                            THEN capacity ELSE 0
+                        END) AS offshore_sum,
+                        SUM(CASE
+                            WHEN LOWER(TRIM(resource_type)) = 'external'
+                            AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                            AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                            AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                            THEN capacity ELSE 0
+                        END) AS outsourcing_sum
+                    FROM cube_fact_data
+                    WHERE {ytd_where_clause}
+                      AND cost_category = 'GB Wise END Capacity'
+                    GROUP BY {group_by_clause}
+                ),
+                ytd_agg AS (
+                    SELECT
+                        {entity_cols_str}, month,
+                        ROUND(SUM(offshore_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0), {rounding}) AS offshore_capacity,
+                        ROUND(SUM(outsourcing_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0), {rounding}) AS outsourcing_capacity,
+                        ROUND(
+                            100.0 * SUM(offshore_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING)
+                            / NULLIF(
+                                SUM(offshore_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING)
+                                + SUM(outsourcing_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING),
+                                0
+                            ),
+                            {rounding}
+                        ) AS internal_mix_pct
+                    FROM raw
+                )
+                SELECT * FROM ytd_agg
+                WHERE month::int IN ({requested_months_filter})
+                ORDER BY internal_mix_pct DESC
+            """
+            logger.info(
+                f"Generated Internal Capacity Mix SQL (COMPARISON window YTD, months {requested_months})"
+            )
+        else:
+            sql = f"""
+                SELECT 
+                    {select_cols},
+                    ROUND(SUM(CASE 
                         WHEN LOWER(TRIM(resource_type)) = 'internal'
                         AND LOWER(TRIM(onsite_offshore)) = 'offshore'
                         AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
                         {sector_inline}
                         AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
                         THEN capacity ELSE 0 
-                    END) 
-                    / NULLIF(
-                        SUM(CASE 
+                    END)::numeric / NULLIF({max_month}, 0), {rounding}) as offshore_capacity,
+                    ROUND(SUM(CASE 
+                        WHEN LOWER(TRIM(resource_type)) = 'external'
+                        AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                        AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                        AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                        THEN capacity ELSE 0 
+                    END)::numeric / NULLIF({max_month}, 0), {rounding}) as outsourcing_capacity,
+                    ROUND(
+                        100.0 * SUM(CASE 
                             WHEN LOWER(TRIM(resource_type)) = 'internal'
                             AND LOWER(TRIM(onsite_offshore)) = 'offshore'
                             AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
                             {sector_inline}
                             AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
                             THEN capacity ELSE 0 
-                        END)
-                        + SUM(CASE 
-                            WHEN LOWER(TRIM(resource_type)) = 'external'
-                            AND LOWER(TRIM(onsite_offshore)) = 'offshore'
-                            AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
-                            AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
-                            THEN capacity ELSE 0 
-                        END),
-                        0
-                    ),
-                    {rounding}
-                ) as internal_mix_pct
-            FROM cube_fact_data
-            WHERE {ytd_where_clause}
-              AND cost_category = 'GB Wise END Capacity'
-            GROUP BY {group_by_clause}
-            ORDER BY internal_mix_pct DESC
-        """
-        logger.info(
-            f"Generated Internal Capacity Mix SQL (sector_inline='{sector_inline}', max_month={max_month})"
-        )
+                        END) 
+                        / NULLIF(
+                            SUM(CASE 
+                                WHEN LOWER(TRIM(resource_type)) = 'internal'
+                                AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                                AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
+                                {sector_inline}
+                                AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                                THEN capacity ELSE 0 
+                            END)
+                            + SUM(CASE 
+                                WHEN LOWER(TRIM(resource_type)) = 'external'
+                                AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                                AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                                AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                                THEN capacity ELSE 0 
+                            END),
+                            0
+                        ),
+                        {rounding}
+                    ) as internal_mix_pct
+                FROM cube_fact_data
+                WHERE {ytd_where_clause}
+                  AND cost_category = 'GB Wise END Capacity'
+                GROUP BY {group_by_clause}
+                ORDER BY internal_mix_pct DESC
+            """
+            logger.info(
+                f"Generated Internal Capacity Mix SQL (sector_inline='{sector_inline}', max_month={max_month})"
+            )
         return {
             'success': True,
             'sql': sql,
@@ -9154,6 +9252,9 @@ Return a JSON object with:
         - Outsourcing = External + OFFSHORE, excluding Corporate service areas
         - Total = Avg Offshore + Avg Outsourcing
         """
+        # Save original requested months BEFORE YTD expansion
+        requested_months = self._extract_requested_month_values(where_parts)
+
         ytd_where_parts, ytd_params, max_month = self._expand_month_filter_for_ytd(
             where_parts, params)
 
@@ -9169,53 +9270,109 @@ Return a JSON object with:
             ytd_where_parts, ytd_params)
         ytd_where_clause = " AND ".join(ytd_no_sector_parts)
 
-        sql = f"""
-            SELECT 
-                {select_cols},
-                ROUND(SUM(CASE 
-                    WHEN LOWER(TRIM(resource_type)) = 'external'
-                    AND LOWER(TRIM(onsite_offshore)) = 'offshore'
-                    AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
-                    AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
-                    THEN capacity ELSE 0 
-                END)::numeric / NULLIF({max_month}, 0), {rounding}) as outsourcing_capacity,
-                ROUND(
-                    100.0 * SUM(CASE 
-                        WHEN LOWER(TRIM(resource_type)) = 'external'
-                        AND LOWER(TRIM(onsite_offshore)) = 'offshore'
-                        AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
-                        AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
-                        THEN capacity ELSE 0 
-                    END) 
-                    / NULLIF(
-                        SUM(CASE 
+        _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+        is_comparison_month = 'month' in _group_cols_list
+        entity_cols = [c for c in _group_cols_list if c != 'month']
+        entity_cols_str = ', '.join(entity_cols) if entity_cols else 'region_entity'
+        requested_months_filter = ', '.join(
+            str(m) for m in requested_months) if requested_months else str(max_month)
+
+        if is_comparison_month:
+            # Multi-month comparison: window running sum per entity, compute ratio from YTD values.
+            sql = f"""
+                WITH raw AS (
+                    SELECT
+                        {select_cols},
+                        SUM(CASE
                             WHEN LOWER(TRIM(resource_type)) = 'internal'
                             AND LOWER(TRIM(onsite_offshore)) = 'offshore'
                             AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
                             {sector_inline}
                             AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
-                            THEN capacity ELSE 0 
-                        END)
-                        + SUM(CASE 
+                            THEN capacity ELSE 0
+                        END) AS offshore_sum,
+                        SUM(CASE
+                            WHEN LOWER(TRIM(resource_type)) = 'external'
+                            AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                            AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                            AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                            THEN capacity ELSE 0
+                        END) AS outsourcing_sum
+                    FROM cube_fact_data
+                    WHERE {ytd_where_clause}
+                      AND cost_category = 'GB Wise END Capacity'
+                    GROUP BY {group_by_clause}
+                ),
+                ytd_agg AS (
+                    SELECT
+                        {entity_cols_str}, month,
+                        ROUND(SUM(outsourcing_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0), {rounding}) AS outsourcing_capacity,
+                        ROUND(
+                            100.0 * SUM(outsourcing_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING)
+                            / NULLIF(
+                                SUM(offshore_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING)
+                                + SUM(outsourcing_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING),
+                                0
+                            ),
+                            {rounding}
+                        ) AS external_mix_pct
+                    FROM raw
+                )
+                SELECT * FROM ytd_agg
+                WHERE month::int IN ({requested_months_filter})
+                ORDER BY external_mix_pct DESC
+            """
+            logger.info(
+                f"Generated External Capacity Mix SQL (COMPARISON window YTD, months {requested_months})"
+            )
+        else:
+            sql = f"""
+                SELECT 
+                    {select_cols},
+                    ROUND(SUM(CASE 
+                        WHEN LOWER(TRIM(resource_type)) = 'external'
+                        AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                        AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                        AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                        THEN capacity ELSE 0 
+                    END)::numeric / NULLIF({max_month}, 0), {rounding}) as outsourcing_capacity,
+                    ROUND(
+                        100.0 * SUM(CASE 
                             WHEN LOWER(TRIM(resource_type)) = 'external'
                             AND LOWER(TRIM(onsite_offshore)) = 'offshore'
                             AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
                             AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
                             THEN capacity ELSE 0 
-                        END),
-                        0
-                    ),
-                    {rounding}
-                ) as external_mix_pct
-            FROM cube_fact_data
-            WHERE {ytd_where_clause}
-              AND cost_category = 'GB Wise END Capacity'
-            GROUP BY {group_by_clause}
-            ORDER BY external_mix_pct DESC
-        """
-        logger.info(
-            f"Generated External Capacity Mix SQL (sector_inline='{sector_inline}', max_month={max_month})"
-        )
+                        END) 
+                        / NULLIF(
+                            SUM(CASE 
+                                WHEN LOWER(TRIM(resource_type)) = 'internal'
+                                AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                                AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
+                                {sector_inline}
+                                AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                                THEN capacity ELSE 0 
+                            END)
+                            + SUM(CASE 
+                                WHEN LOWER(TRIM(resource_type)) = 'external'
+                                AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                                AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                                AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                                THEN capacity ELSE 0 
+                            END),
+                            0
+                        ),
+                        {rounding}
+                    ) as external_mix_pct
+                FROM cube_fact_data
+                WHERE {ytd_where_clause}
+                  AND cost_category = 'GB Wise END Capacity'
+                GROUP BY {group_by_clause}
+                ORDER BY external_mix_pct DESC
+            """
+            logger.info(
+                f"Generated External Capacity Mix SQL (sector_inline='{sector_inline}', max_month={max_month})"
+            )
         return {
             'success': True,
             'sql': sql,
@@ -9298,6 +9455,7 @@ Return a JSON object with:
                     ) as budget_per_capacity
                 FROM revenue_data r
                 LEFT JOIN capacity_data c ON r.region_entity = c.region_entity
+                    {' AND r.year::int = c.year::int' if 'year' in group_by_clause.lower() else ''}
                 ORDER BY budget_per_capacity DESC
             """
             all_params = list(params) + list(ytd_params)
@@ -9490,6 +9648,9 @@ Return a JSON object with:
         Reference: category_final IN ('Offshore','Onsite') + 'Outsourcing'
         CTG value from MBR file: particulars='Capacity' or 'Total Capacity', sub_category='Average'
         """
+        # Save original requested months BEFORE YTD expansion for comparison-mode filter
+        requested_months = self._extract_requested_month_values(where_parts)
+
         # Expand month filter for YTD: if month=2, change to month IN (1,2)
         ytd_where_parts, ytd_params, max_month = self._expand_month_filter_for_ytd(
             where_parts, params)
@@ -9499,31 +9660,75 @@ Return a JSON object with:
         ctg_value = self.get_ctg_value_sync(cube_id, 'Capacity', 'Average',
                                             'World Wide', 0) if cube_id else 0
 
-        # Use max_month as divisor (the filter month number, e.g. 3 for March, 12 for December)
-        # This matches the spec formula SUM(capacity)/month and works even when
-        # only the current month's row exists (MS/MS-GB cumulative data).
-        sql = f"""
-            SELECT 
-                {select_cols},
-                ROUND((SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'internal' AND LOWER(TRIM(onsite_offshore)) IN ('offshore', 'onsite') THEN capacity ELSE 0 END) 
-                    / NULLIF({max_month}, 0))::numeric, {rounding}) as offshore_capacity,
-                ROUND((SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'external' AND LOWER(TRIM(onsite_offshore)) = 'offshore' THEN capacity ELSE 0 END)
-                    / NULLIF({max_month}, 0))::numeric, {rounding}) as outsourcing_capacity,
-                ROUND(((SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'internal' AND LOWER(TRIM(onsite_offshore)) IN ('offshore', 'onsite') THEN capacity ELSE 0 END)
-                    + SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'external' AND LOWER(TRIM(onsite_offshore)) = 'offshore' THEN capacity ELSE 0 END))
-                    / NULLIF({max_month}, 0)
-                    + {ctg_value})::numeric, {rounding}) as total_capacity_avg
-            FROM cube_fact_data
-            WHERE {ytd_where_clause}
-              AND cost_category = 'GB Wise END Capacity'
-              AND UPPER(TRIM(sector)) != 'INTERNAL'
-              AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
-            GROUP BY {group_by_clause}
-            ORDER BY total_capacity_avg DESC
-        """
-        logger.info(
-            f"Generated Total Capacity Avg SQL (YTD avg / max_month={max_month}) with CTG={ctg_value} from MBR, sector<>'INTERNAL'"
-        )
+        _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+        is_comparison_month = 'month' in _group_cols_list
+        entity_cols = [c for c in _group_cols_list if c != 'month']
+        entity_cols_str = ', '.join(entity_cols) if entity_cols else 'region_entity'
+        requested_months_filter = ', '.join(
+            str(m) for m in requested_months) if requested_months else str(max_month)
+
+        if is_comparison_month:
+            # Multi-month comparison: window running sum per entity so each month gets
+            # the correct cumulative YTD divisor (month::int).  Final filter restricts
+            # output to only the user-requested months.
+            sql = f"""
+                WITH raw AS (
+                    SELECT
+                        {select_cols},
+                        SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'internal'
+                                 AND LOWER(TRIM(onsite_offshore)) IN ('offshore', 'onsite')
+                                 THEN capacity ELSE 0 END) AS offshore_sum,
+                        SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'external'
+                                 AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                                 THEN capacity ELSE 0 END) AS outsourcing_sum
+                    FROM cube_fact_data
+                    WHERE {ytd_where_clause}
+                      AND cost_category = 'GB Wise END Capacity'
+                      AND UPPER(TRIM(sector)) != 'INTERNAL'
+                      AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                    GROUP BY {group_by_clause}
+                ),
+                ytd_agg AS (
+                    SELECT
+                        {entity_cols_str}, month,
+                        ROUND((SUM(offshore_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0))::numeric, {rounding}) as offshore_capacity,
+                        ROUND((SUM(outsourcing_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0))::numeric, {rounding}) as outsourcing_capacity,
+                        ROUND(((SUM(offshore_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING)
+                               + SUM(outsourcing_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING))
+                               / NULLIF(month::int, 0) + {ctg_value})::numeric, {rounding}) as total_capacity_avg
+                    FROM raw
+                )
+                SELECT * FROM ytd_agg
+                WHERE month::int IN ({requested_months_filter})
+                ORDER BY total_capacity_avg DESC
+            """
+            logger.info(
+                f"Generated Total Capacity Avg SQL (COMPARISON window YTD, months {requested_months})"
+            )
+        else:
+            # Single-month path: SUM / max_month (the filter month number)
+            sql = f"""
+                SELECT 
+                    {select_cols},
+                    ROUND((SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'internal' AND LOWER(TRIM(onsite_offshore)) IN ('offshore', 'onsite') THEN capacity ELSE 0 END) 
+                        / NULLIF({max_month}, 0))::numeric, {rounding}) as offshore_capacity,
+                    ROUND((SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'external' AND LOWER(TRIM(onsite_offshore)) = 'offshore' THEN capacity ELSE 0 END)
+                        / NULLIF({max_month}, 0))::numeric, {rounding}) as outsourcing_capacity,
+                    ROUND(((SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'internal' AND LOWER(TRIM(onsite_offshore)) IN ('offshore', 'onsite') THEN capacity ELSE 0 END)
+                        + SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'external' AND LOWER(TRIM(onsite_offshore)) = 'offshore' THEN capacity ELSE 0 END))
+                        / NULLIF({max_month}, 0)
+                        + {ctg_value})::numeric, {rounding}) as total_capacity_avg
+                FROM cube_fact_data
+                WHERE {ytd_where_clause}
+                  AND cost_category = 'GB Wise END Capacity'
+                  AND UPPER(TRIM(sector)) != 'INTERNAL'
+                  AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                GROUP BY {group_by_clause}
+                ORDER BY total_capacity_avg DESC
+            """
+            logger.info(
+                f"Generated Total Capacity Avg SQL (YTD avg / max_month={max_month}) with CTG={ctg_value} from MBR, sector<>'INTERNAL'"
+            )
         return {
             'success': True,
             'sql': sql,
@@ -9602,6 +9807,9 @@ Return a JSON object with:
                 "(new_service_area present — capacity data scoped by new_service_area)"
             )
 
+        # Save original requested months BEFORE YTD expansion
+        requested_months = self._extract_requested_month_values(where_parts)
+
         # Expand month filter for YTD: if month=2, change to month IN (1,2)
         ytd_where_parts, ytd_params, max_month = self._expand_month_filter_for_ytd(
             where_parts, params)
@@ -9624,26 +9832,63 @@ Return a JSON object with:
                                             'Average', 'World Wide',
                                             0) if cube_id else 0
 
-        # Divisor = max_month (the filter month number, e.g. 3=March, 12=Dec).
-        # Spec formula: SUM(capacity YTD) / month. Avoids avg=end for MS/GB snapshot views.
-        sql = f"""
-            SELECT 
-                {select_cols},
-                ROUND((SUM(capacity) / NULLIF({max_month}, 0) + {ctg_value})::numeric, {rounding}) as offshore_capacity_avg
-            FROM cube_fact_data
-            WHERE {ytd_where_clause}
-              AND cost_category = 'GB Wise END Capacity'
-              AND LOWER(TRIM(onsite_offshore)) = 'offshore'
-              AND LOWER(TRIM(resource_type)) = 'internal'
-              AND UPPER(TRIM(sector)) != 'INTERNAL'
-              AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
-            GROUP BY {group_by_clause}
-            ORDER BY offshore_capacity_avg DESC
-        """
-        logger.info(
-            f"Generated Offshore Capacity Avg SQL (YTD avg, max_month={max_month}, CTG={ctg_value}), "
-            f"case-insensitive filters: onsite_offshore/resource_type/sector"
-        )
+        _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+        is_comparison_month = 'month' in _group_cols_list
+        entity_cols = [c for c in _group_cols_list if c != 'month']
+        entity_cols_str = ', '.join(entity_cols) if entity_cols else 'region_entity'
+        requested_months_filter = ', '.join(
+            str(m) for m in requested_months) if requested_months else str(max_month)
+
+        if is_comparison_month:
+            # Multi-month comparison: window running sum per entity, divide by month::int,
+            # then filter back to only the requested months.
+            sql = f"""
+                WITH raw AS (
+                    SELECT
+                        {select_cols},
+                        SUM(capacity) AS cap_sum
+                    FROM cube_fact_data
+                    WHERE {ytd_where_clause}
+                      AND cost_category = 'GB Wise END Capacity'
+                      AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                      AND LOWER(TRIM(resource_type)) = 'internal'
+                      AND UPPER(TRIM(sector)) != 'INTERNAL'
+                      AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                    GROUP BY {group_by_clause}
+                ),
+                ytd_agg AS (
+                    SELECT
+                        {entity_cols_str}, month,
+                        ROUND((SUM(cap_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0) + {ctg_value})::numeric, {rounding}) as offshore_capacity_avg
+                    FROM raw
+                )
+                SELECT * FROM ytd_agg
+                WHERE month::int IN ({requested_months_filter})
+                ORDER BY offshore_capacity_avg DESC
+            """
+            logger.info(
+                f"Generated Offshore Capacity Avg SQL (COMPARISON window YTD, months {requested_months})"
+            )
+        else:
+            # Single-month path: Divisor = max_month
+            sql = f"""
+                SELECT 
+                    {select_cols},
+                    ROUND((SUM(capacity) / NULLIF({max_month}, 0) + {ctg_value})::numeric, {rounding}) as offshore_capacity_avg
+                FROM cube_fact_data
+                WHERE {ytd_where_clause}
+                  AND cost_category = 'GB Wise END Capacity'
+                  AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                  AND LOWER(TRIM(resource_type)) = 'internal'
+                  AND UPPER(TRIM(sector)) != 'INTERNAL'
+                  AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                GROUP BY {group_by_clause}
+                ORDER BY offshore_capacity_avg DESC
+            """
+            logger.info(
+                f"Generated Offshore Capacity Avg SQL (YTD avg, max_month={max_month}, CTG={ctg_value}), "
+                f"case-insensitive filters: onsite_offshore/resource_type/sector"
+            )
         return {
             'success': True,
             'sql': sql,
@@ -9727,6 +9972,9 @@ Return a JSON object with:
         Mapping: category_final = "Outsourcing" maps to resource_type = 'External'
         CTG value from MBR file: particulars='Outsourcing Capacity', sub_category='Average'
         """
+        # Save original requested months BEFORE YTD expansion
+        requested_months = self._extract_requested_month_values(where_parts)
+
         # Expand month filter for YTD: if month=2, change to month IN (1,2)
         ytd_where_parts, ytd_params, max_month = self._expand_month_filter_for_ytd(
             where_parts, params)
@@ -9747,25 +9995,62 @@ Return a JSON object with:
                                             'Average', 'World Wide',
                                             0) if cube_id else 0
 
-        # Use max_month as divisor (the filter month number, e.g. 3 for March, 12 for December)
-        # Filter: Employee Number <> 0 and <> BLANK per KPI_Metrics_Logic spec
-        sql = f"""
-            SELECT 
-                {select_cols},
-                ROUND((SUM(capacity) / NULLIF({max_month}, 0) + {ctg_value})::numeric, {rounding}) as outsourcing_capacity_avg
-            FROM cube_fact_data
-            WHERE {ytd_where_clause}
-              AND cost_category = 'GB Wise END Capacity'
-              AND LOWER(TRIM(resource_type)) = 'external'
-              AND LOWER(TRIM(onsite_offshore)) = 'offshore'
-              AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
-              AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
-            GROUP BY {group_by_clause}
-            ORDER BY outsourcing_capacity_avg DESC
-        """
-        logger.info(
-            f"Generated Outsourcing Capacity Avg SQL (YTD avg / max_month={max_month}) with CTG={ctg_value} from MBR"
-        )
+        _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+        is_comparison_month = 'month' in _group_cols_list
+        entity_cols = [c for c in _group_cols_list if c != 'month']
+        entity_cols_str = ', '.join(entity_cols) if entity_cols else 'region_entity'
+        requested_months_filter = ', '.join(
+            str(m) for m in requested_months) if requested_months else str(max_month)
+
+        if is_comparison_month:
+            # Multi-month comparison: window running sum per entity, divide by month::int,
+            # then filter back to only the requested months.
+            sql = f"""
+                WITH raw AS (
+                    SELECT
+                        {select_cols},
+                        SUM(capacity) AS cap_sum
+                    FROM cube_fact_data
+                    WHERE {ytd_where_clause}
+                      AND cost_category = 'GB Wise END Capacity'
+                      AND LOWER(TRIM(resource_type)) = 'external'
+                      AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                      AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                      AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                    GROUP BY {group_by_clause}
+                ),
+                ytd_agg AS (
+                    SELECT
+                        {entity_cols_str}, month,
+                        ROUND((SUM(cap_sum) OVER (PARTITION BY {entity_cols_str} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0) + {ctg_value})::numeric, {rounding}) as outsourcing_capacity_avg
+                    FROM raw
+                )
+                SELECT * FROM ytd_agg
+                WHERE month::int IN ({requested_months_filter})
+                ORDER BY outsourcing_capacity_avg DESC
+            """
+            logger.info(
+                f"Generated Outsourcing Capacity Avg SQL (COMPARISON window YTD, months {requested_months})"
+            )
+        else:
+            # Single-month path: Use max_month as divisor
+            sql = f"""
+                SELECT 
+                    {select_cols},
+                    ROUND((SUM(capacity) / NULLIF({max_month}, 0) + {ctg_value})::numeric, {rounding}) as outsourcing_capacity_avg
+                FROM cube_fact_data
+                WHERE {ytd_where_clause}
+                  AND cost_category = 'GB Wise END Capacity'
+                  AND LOWER(TRIM(resource_type)) = 'external'
+                  AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                  AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                  AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                GROUP BY {group_by_clause}
+                ORDER BY outsourcing_capacity_avg DESC
+            """
+            logger.info(
+                f"Generated Outsourcing Capacity Avg SQL (YTD avg / max_month={max_month}) with CTG={ctg_value} from MBR"
+            )
         return {
             'success': True,
             'sql': sql,
@@ -10036,11 +10321,13 @@ Return a JSON object with:
         ) and group_by_clause.strip() != ''
 
         if has_grouping:
-            # Extract the first grouping column for JOIN
-            first_col = group_by_clause.split(',')[0].strip(
-            ) if ',' in group_by_clause else group_by_clause.strip()
-            join_condition_offshore = f"r.{first_col} = o.{first_col}"
-            join_condition_outsourcing = f"r.{first_col} = ou.{first_col}"
+            # Build JOIN conditions using ALL group_by columns — not just the first one.
+            # This prevents cartesian products for cross-year or multi-entity comparisons.
+            all_group_cols = [c.strip() for c in group_by_clause.split(',')]
+            join_condition_offshore = ' AND '.join(
+                f"r.{c} = o.{c}" for c in all_group_cols)
+            join_condition_outsourcing = ' AND '.join(
+                f"r.{c} = ou.{c}" for c in all_group_cols)
             group_by_sql = f"GROUP BY {group_by_clause}"
         else:
             # No grouping - use CROSS JOIN for single-row aggregates
@@ -10188,6 +10475,11 @@ Return a JSON object with:
         # correct cumulative sum (Jan→SUM(Jan)/1, Feb→SUM(Jan+Feb)/2) rather
         # than SUM(all)/max_month which would produce 4 rows (cartesian product).
         is_multi_month = 'month' in _group_cols
+        # Cross-year comparison: "compare Mar 2025 and Mar 2026" → year is in group_by.
+        # JOINs must include year to prevent cartesian product across years.
+        is_multi_year = 'year' in _group_cols
+        year_join = " AND r.year = o.year AND r.year = ou.year" if is_multi_year else ""
+        year_partition = ", year" if is_multi_year else ""
         logger.info(
             f"Budget Entity: entity_col={entity_col}, group_by={group_by_clause}, is_multi_month={is_multi_month}"
         )
@@ -10241,9 +10533,10 @@ Return a JSON object with:
             offshore_avg AS (
                 SELECT
                     {entity_col},
+                    {'year,' if is_multi_year else ''}
                     month,
                     SUM(cap_sum) OVER (
-                        PARTITION BY {entity_col}
+                        PARTITION BY {entity_col}{year_partition}
                         ORDER BY month::int
                         ROWS UNBOUNDED PRECEDING
                     ) / NULLIF(month::int, 0) as offshore_avg_cap,
@@ -10266,9 +10559,10 @@ Return a JSON object with:
             outsourcing_avg AS (
                 SELECT
                     {entity_col},
+                    {'year,' if is_multi_year else ''}
                     month,
                     SUM(cap_sum) OVER (
-                        PARTITION BY {entity_col}
+                        PARTITION BY {entity_col}{year_partition}
                         ORDER BY month::int
                         ROWS UNBOUNDED PRECEDING
                     ) / NULLIF(month::int, 0) as outsourcing_avg_cap,
@@ -10286,6 +10580,7 @@ Return a JSON object with:
             )
             SELECT
                 r.{entity_col},
+                {'r.year,' if is_multi_year else ''}
                 r.month,
                 ROUND(r.revenue_millions::numeric, {rounding}) as revenue_millions,
                 ROUND(COALESCE(o.offshore_avg_cap, 0)::numeric, {rounding}) as avg_offshore_cap,
@@ -10298,9 +10593,9 @@ Return a JSON object with:
                 ) as budget_per_avg_capacity
             FROM revenue r
             LEFT JOIN offshore_avg o
-                ON r.{entity_col} = o.{entity_col} AND r.month::int = o.month_count
+                ON r.{entity_col} = o.{entity_col} AND r.month::int = o.month_count{year_join.replace(' AND r.year = ou.year', '')}
             LEFT JOIN outsourcing_avg ou
-                ON r.{entity_col} = ou.{entity_col} AND r.month::int = ou.month_count
+                ON r.{entity_col} = ou.{entity_col} AND r.month::int = ou.month_count{' AND r.year = ou.year' if is_multi_year else ''}
             ORDER BY r.month::int ASC, budget_per_avg_capacity DESC
         """
             logger.info(
@@ -10363,12 +10658,12 @@ Return a JSON object with:
                     {rounding}
                 ) as budget_per_avg_capacity
             FROM revenue r
-            LEFT JOIN offshore_avg o ON r.{entity_col} = o.{entity_col}
-            LEFT JOIN outsourcing_avg ou ON r.{entity_col} = ou.{entity_col}
+            LEFT JOIN offshore_avg o ON r.{entity_col} = o.{entity_col}{' AND r.year = o.year' if is_multi_year else ''}
+            LEFT JOIN outsourcing_avg ou ON r.{entity_col} = ou.{entity_col}{' AND r.year = ou.year' if is_multi_year else ''}
             ORDER BY budget_per_avg_capacity DESC
         """
             logger.info(
-                f"Generated Budget per Avg Capacity Entity SQL (Revenue MTD / Avg Cap YTD / {max_month} months)"
+                f"Generated Budget per Avg Capacity Entity SQL (Revenue MTD / Avg Cap YTD / {max_month} months, is_multi_year={is_multi_year})"
             )
         sql = sql.replace('%', '%%')
         return {
