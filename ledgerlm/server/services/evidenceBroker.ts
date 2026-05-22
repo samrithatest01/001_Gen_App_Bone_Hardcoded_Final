@@ -214,7 +214,7 @@ export class EvidenceBroker {
     }
 
     // Pass comparison data so buildChartBlock can embed monthData into entity charts
-    const chartBlock = this.buildChartBlock(primarySqlResults, comparisonSqlResults);
+    const chartBlock = this.buildChartBlock(primarySqlResults, comparisonSqlResults, userQuery);
     // Suppress the redundant Period Comparison chart when:
     //   a) a multi-entity pivot chart already exists (hasEntityChart), OR
     //   b) a single-series entity bar chart already has a monthData dropdown (hasSingleSeriesMonthData).
@@ -242,6 +242,7 @@ export class EvidenceBroker {
       const trendChart = this.buildTrendChartBlock(
         primarySqlResults,
         comparisonSqlResults,
+        userQuery,
       );
       if (trendChart) {
         preBuiltSections += trendChart;
@@ -995,8 +996,9 @@ export class EvidenceBroker {
               };
               pivotResult +=
                 "\n\n```chart\n" + JSON.stringify(cSpec, null, 2) + "\n```\n";
-            } else {
+            } else if (this.wantsLineChart(userQuery)) {
               // Line chart: X-axis = period, one keyed series per entity
+              // Only generated when user explicitly requests a line chart.
               const allEnts = entityRows.map(
                 ({ dims }) => dimCols.map((c) => dims[c]).join(" / ") || "-",
               );
@@ -1281,8 +1283,9 @@ export class EvidenceBroker {
               };
               xPivotResult +=
                 "\n\n```chart\n" + JSON.stringify(cSpec, null, 2) + "\n```\n";
-            } else {
+            } else if (this.wantsLineChart(userQuery)) {
               // Line chart: X-axis = period, one keyed series per entity
+              // Only generated when user explicitly requests a line chart.
               const allEnts = xEntityRows.map(
                 ([, dims]) => xDimCols.map((c) => dims[c]).join(" / ") || "-",
               );
@@ -1637,7 +1640,11 @@ export class EvidenceBroker {
     );
   }
 
-  private buildChartBlock(sqlResults: SemanticSQLEvidence[], comparisonResults: SemanticSQLEvidence[] = []): string {
+  private wantsLineChart(query: string): boolean {
+    return /\b(line\s*chart|line\s*graph|trend\s*line|show\s*(me\s*)?a\s*line|plot\s*(a\s*)?line|trend\s*chart|line\s*visual|as\s*a\s*line)\b/i.test(query);
+  }
+
+  private buildChartBlock(sqlResults: SemanticSQLEvidence[], comparisonResults: SemanticSQLEvidence[] = [], userQuery: string = ""): string {
     const primary =
       sqlResults.find((s) => !s.isComparisonData) || sqlResults[0];
     if (!primary || !primary.results || primary.results.length < 2) return "";
@@ -2029,7 +2036,7 @@ export class EvidenceBroker {
       : chartData;
 
     const chartSpec = {
-      type: isTimeSeries ? ("line" as const) : ("bar" as const),
+      type: (isTimeSeries && this.wantsLineChart(userQuery)) ? ("line" as const) : ("bar" as const),
       title: friendlyTitle,
       data: specData,
       config: {
@@ -2048,7 +2055,9 @@ export class EvidenceBroker {
   private buildTrendChartBlock(
     primarySqlResults: SemanticSQLEvidence[],
     comparisonSqlResults: SemanticSQLEvidence[],
+    userQuery: string = "",
   ): string {
+    if (!this.wantsLineChart(userQuery)) return "";
     if (comparisonSqlResults.length === 0) return "";
 
     const primary =
@@ -2753,7 +2762,7 @@ When the user asks for a chart or a visual, use this exact JSON block format:
 \`\`\`chart
 {"type":"bar","title":"<title>","data":[{"label":"<x>","value":<n>}],"config":{"xKey":"label","yKey":"value","xLabel":"<x-axis description>","yLabel":"<y-axis description with units>","color":"primary"}}
 \`\`\`
-Always include "xLabel" (e.g. "Entity", "Month") and "yLabel" (e.g. "Attritions (heads)", "Revenue (USD)"). Chart types: "bar" for comparisons, "line" for trends, "pie" for composition. Never omit xLabel or yLabel.
+Always include "xLabel" (e.g. "Entity", "Month") and "yLabel" (e.g. "Attritions (heads)", "Revenue (USD)"). Chart types: "bar" for comparisons, "pie" for composition. Only use "line" if the user explicitly asks for a line chart, trend line, or line graph — never auto-select "line". Never omit xLabel or yLabel.
 
 RULE 9 — TABLES:
 Use plain markdown table syntax. Each row on its own line. Header row followed immediately by a separator row of dashes. Never wrap tables in code fences.

@@ -92,7 +92,7 @@ CRITICAL: When creating charts, you MUST ALWAYS include both "xLabel" and "yLabe
 1. You MUST include "xLabel" in config - describes the X-axis (e.g., "Year", "Quarter", "Month", "Category")
 2. You MUST include "yLabel" in config - describes the Y-axis with units (e.g., "Revenue (MNOK)", "Profit (MNOK)", "Percentage (%)", "Count")
 3. Do NOT create charts without xLabel and yLabel - they will be rejected
-4. Chart types: "bar" for comparisons, "line" for trends, "pie" for composition
+4. Chart types: "bar" for comparisons, "pie" for composition. Only use "line" if the user explicitly asks for a line chart, trend line, or line graph — never auto-select "line"
 5. Always include units in yLabel (MNOK, %, etc.) for clarity
 
 **Example with proper axis labels:**
