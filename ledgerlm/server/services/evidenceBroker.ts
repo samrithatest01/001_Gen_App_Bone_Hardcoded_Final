@@ -15,6 +15,12 @@ export interface RankedEvidence {
   ranking: number;
 }
 
+export interface TableSection {
+  title: string;
+  headers: string[];
+  rows: string[][];
+}
+
 export interface EvidenceContext {
   text: string;
   citations: string[];
@@ -23,7 +29,8 @@ export interface EvidenceContext {
   calculationType?: string; // e.g. 'internal_capacity_mix', 'outsourcing_capacity_end'
   viewType?: string; // e.g. 'VM View', 'MS View', 'SX View'
   dataRowCount?: number; // number of data rows returned — used to tailor Key Observations
-  tableData?: { headers: string[]; rows: string[][] }; // structured table bypasses AI reproduction
+  tableData?: { headers: string[]; rows: string[][] }; // first table (backward compat)
+  tableSections?: TableSection[]; // all extracted tables in order
 }
 
 const SOURCE_WEIGHTS: Record<string, number> = {
@@ -242,20 +249,20 @@ export class EvidenceBroker {
     }
 
     // ── Extract structured table data ──────────────────────────────────────
-    // Parse the markdown table out of preBuiltSections, then strip it from
-    // the AI prompt entirely.  The full table is stored in context.tableData
-    // and rendered directly in the frontend — the AI never needs to reproduce
-    // it, eliminating both the "reformatted to inline text" (65-row case) and
-    // the "truncated at 28 rows" (35-row case) failure modes.
+    // Parse ALL markdown tables out of preBuiltSections, strip them from the
+    // AI prompt, and store them in tableSections so the frontend can render
+    // each one at its corresponding placeholder position.
     let tableData: { headers: string[]; rows: string[][] } | undefined;
-    const extracted = this.extractTableFromMarkdown(preBuiltSections);
-    if (extracted && extracted.rows.length >= 1) {
-      tableData = extracted;
-      // Remove the Detailed Analysis / Monthly Breakdown table body from the AI prompt.
-      // Keep Key Findings bullets; replace the table with a one-liner note.
+    let tableSections: TableSection[] | undefined;
+    const allExtracted = this.extractAllTablesFromMarkdown(preBuiltSections);
+    if (allExtracted.length > 0) {
+      tableSections = allExtracted;
+      tableData = { headers: allExtracted[0].headers, rows: allExtracted[0].rows };
+      // Strip ALL Detailed Analysis, Monthly Breakdown, and Period Comparison
+      // table bodies from the AI prompt — replace each with a uniform placeholder.
       preBuiltSections = preBuiltSections
         .replace(
-          /### (?:Detailed Analysis|[^\n]+ — Monthly Breakdown)\n\n((?:\|[^\n]*\n)*)/g,
+          /### (?:Detailed Analysis|[^\n]+ — (?:Monthly Breakdown|Period Comparison))\n\n((?:\|[^\n]*\n)*)/g,
           "### Detailed Analysis\n\n*[Full data table attached — all rows available below the response.]*\n\n",
         )
         .replace(/\n{3,}/g, "\n\n")
@@ -272,7 +279,70 @@ export class EvidenceBroker {
       dataRowCount:
         primaryEvidence?.rowCount ?? primaryEvidence?.results?.length ?? 0,
       tableData,
+      tableSections,
     };
+  }
+
+  // ── Extract ALL markdown tables with their section titles ──────────────
+  // Returns one entry per well-formed pipe-table found. The title is taken
+  // from the nearest preceding ### heading.  "Total" footer rows excluded.
+  private extractAllTablesFromMarkdown(
+    markdown: string,
+  ): TableSection[] {
+    const results: TableSection[] = [];
+    const lines = markdown.split("\n");
+    let currentTitle = "Detailed Analysis";
+    let headers: string[] = [];
+    let rows: string[][] = [];
+    let headerFound = false;
+    let separatorFound = false;
+    let inTable = false;
+
+    const flushTable = () => {
+      if (headers.length > 0 && rows.length > 0) {
+        results.push({ title: currentTitle, headers: [...headers], rows: [...rows] });
+      }
+      headers = [];
+      rows = [];
+      headerFound = false;
+      separatorFound = false;
+      inTable = false;
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+
+      if (trimmed.startsWith("### ")) {
+        if (inTable) flushTable();
+        currentTitle = trimmed.replace(/^### /, "").trim();
+        continue;
+      }
+
+      if (!trimmed.startsWith("|")) {
+        if (inTable && separatorFound && rows.length > 0) flushTable();
+        continue;
+      }
+
+      inTable = true;
+      const cells = trimmed.split("|").slice(1, -1).map((c) => c.trim());
+
+      if (cells.length > 0 && cells.every((c) => /^:?-+:?$/.test(c))) {
+        if (headerFound) separatorFound = true;
+        continue;
+      }
+
+      if (!headerFound) {
+        headers = cells;
+        headerFound = true;
+      } else if (separatorFound) {
+        const firstCell = (cells[0] ?? "").replace(/\*\*/g, "").trim().toLowerCase();
+        if (firstCell === "total") continue;
+        rows.push(cells);
+      }
+    }
+
+    flushTable();
+    return results;
   }
 
   // ── Extract a markdown table into { headers, rows } ────────────────────

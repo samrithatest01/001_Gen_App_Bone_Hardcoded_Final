@@ -1212,6 +1212,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const msgMeta: Record<string, unknown> = {};
           if (citations.length > 0) msgMeta.citations = citations;
           if (context.tableData) msgMeta.tableData = context.tableData;
+          if (context.tableSections) msgMeta.tableSections = context.tableSections;
           const assistantMessage = await storage.createMessage({
             chatId: req.params.chatId,
             content: fullResponse,

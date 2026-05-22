@@ -1088,6 +1088,7 @@ export default function ChatDetail() {
                                     const metadata = message.metadata as {
                                       citations?: string[];
                                       tableData?: { headers: string[]; rows: string[][] };
+                                      tableSections?: { title: string; headers: string[]; rows: string[][] }[];
                                     } | null;
                                     const citationsArray =
                                       metadata?.citations || [];
@@ -1178,51 +1179,64 @@ export default function ChatDetail() {
                                     };
 
                                     // ── Table injection logic ──────────────────────────────
-                                    // Detect the placeholder the server embeds where the
-                                    // Detailed Analysis table should appear.  Split the
-                                    // markdown there and render the metadata table inline so
-                                    // it appears between Key Findings and Key Observations,
-                                    // NOT after the chart.
+                                    // All table bodies are stripped from the AI prompt and
+                                    // replaced with uniform placeholder text.  We find every
+                                    // placeholder occurrence, render the matching section from
+                                    // tableSections[i] (falling back to tableData for the first),
+                                    // and stitch the remaining prose around them.
                                     const PLACEHOLDER = "[Full data table attached";
-                                    const hasMetaTable =
-                                      !!metadata?.tableData &&
-                                      metadata.tableData.headers.length > 0 &&
-                                      metadata.tableData.rows.length > 0;
 
-                                    const placeholderIdx = hasMetaTable
-                                      ? preprocessedContent.indexOf(PLACEHOLDER)
-                                      : -1;
+                                    // Normalise: prefer tableSections (supports multiple tables),
+                                    // fall back to tableData for older messages.
+                                    const rawSections = metadata?.tableSections;
+                                    const sections: { title: string; headers: string[]; rows: string[][] }[] =
+                                      rawSections && rawSections.length > 0
+                                        ? rawSections
+                                        : metadata?.tableData && metadata.tableData.headers.length > 0
+                                          ? [{ title: "Detailed Analysis", headers: metadata.tableData.headers, rows: metadata.tableData.rows }]
+                                          : [];
+
+                                    const hasMetaTable = sections.length > 0;
+
+                                    // Collect every placeholder position
+                                    const placeholderPositions: number[] = [];
+                                    if (hasMetaTable) {
+                                      let from = 0;
+                                      while (true) {
+                                        const idx = preprocessedContent.indexOf(PLACEHOLDER, from);
+                                        if (idx === -1) break;
+                                        placeholderPositions.push(idx);
+                                        from = idx + PLACEHOLDER.length;
+                                      }
+                                    }
 
                                     let beforeContent = preprocessedContent;
                                     let afterContent = "";
                                     let splitFound = false;
 
-                                    if (placeholderIdx !== -1) {
+                                    if (placeholderPositions.length > 0) {
+                                      const firstIdx = placeholderPositions[0];
+                                      const lastIdx = placeholderPositions[placeholderPositions.length - 1];
                                       const sectionHeading = "### Detailed Analysis";
-                                      const sectionStart = preprocessedContent.lastIndexOf(
-                                        sectionHeading,
-                                        placeholderIdx,
+                                      const firstSectionStart = preprocessedContent.lastIndexOf(
+                                        sectionHeading, firstIdx,
                                       );
-                                      const lineEnd = preprocessedContent.indexOf(
-                                        "\n",
-                                        placeholderIdx,
-                                      );
+                                      const lastLineEnd = preprocessedContent.indexOf("\n", lastIdx);
                                       beforeContent = (
-                                        sectionStart > 0
-                                          ? preprocessedContent.substring(0, sectionStart)
-                                          : preprocessedContent.substring(0, placeholderIdx)
+                                        firstSectionStart > 0
+                                          ? preprocessedContent.substring(0, firstSectionStart)
+                                          : preprocessedContent.substring(0, firstIdx)
                                       ).trimEnd();
-                                      afterContent =
-                                        lineEnd > 0
-                                          ? preprocessedContent.substring(lineEnd + 1).trimStart()
-                                          : "";
+                                      afterContent = lastLineEnd > 0
+                                        ? preprocessedContent.substring(lastLineEnd + 1).trimStart()
+                                        : "";
                                       splitFound = true;
                                     }
                                     // ── End table injection logic ──────────────────────────
 
                                     return (
                                       <>
-                                        {/* Part 1 — Summary + Key Findings (before table) */}
+                                        {/* Part 1 — Summary + Key Findings (before tables) */}
                                         <ReactMarkdown
                                           remarkPlugins={[remarkGfm]}
                                           components={mdComponents}
@@ -1230,18 +1244,18 @@ export default function ChatDetail() {
                                           {splitFound ? beforeContent : preprocessedContent}
                                         </ReactMarkdown>
 
-                                        {/* Detailed Analysis table — inline at correct position */}
-                                        {splitFound && hasMetaTable && (
-                                          <div className="mt-4">
-                                            <h3 className="text-base font-semibold mt-4 mb-2">Detailed Analysis</h3>
+                                        {/* All extracted tables — one per placeholder found */}
+                                        {splitFound && sections.map((section, i) => (
+                                          <div key={i} className="mt-4">
+                                            <h3 className="text-base font-semibold mt-4 mb-2">{section.title}</h3>
                                             <InteractiveDataTable
-                                              headers={metadata!.tableData!.headers}
-                                              rows={metadata!.tableData!.rows}
+                                              headers={section.headers}
+                                              rows={section.rows}
                                             />
                                           </div>
-                                        )}
+                                        ))}
 
-                                        {/* Part 2 — Key Observations (after table) */}
+                                        {/* Part 2 — Key Observations (after all tables) */}
                                         {splitFound && afterContent && (
                                           <ReactMarkdown
                                             remarkPlugins={[remarkGfm]}
