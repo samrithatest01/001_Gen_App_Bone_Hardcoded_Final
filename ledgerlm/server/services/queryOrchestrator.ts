@@ -783,6 +783,27 @@ export class QueryOrchestrator {
     }
   }
 
+  private isComparisonIntent(query: string): boolean {
+    const q = query.toLowerCase();
+
+    if (/\bcompare[sd]?\b|\bvs\.?\b|\bversus\b|\byoy\b|\byear.over.year\b|\bmonth.over.month\b|\bmom\b|\btrend\b|\bcompari/i.test(q)) {
+      return true;
+    }
+
+    const monthNames = [
+      'january','february','march','april','may','june',
+      'july','august','september','october','november','december',
+      'jan','feb','mar','apr','jun','jul','aug','sep','oct','nov','dec',
+    ];
+    const foundMonths = monthNames.filter(m => q.includes(m));
+    if (foundMonths.length >= 2) return true;
+
+    const years = q.match(/\b20\d\d\b/g) || [];
+    if (new Set(years).size >= 2) return true;
+
+    return false;
+  }
+
   private async executeComparisonQuery(
     backendUrl: string,
     cubeId: string,
@@ -791,6 +812,11 @@ export class QueryOrchestrator {
     cubeName: string
   ): Promise<Array<{ success: boolean; results?: any[]; columns?: string[]; sql_query?: string; time_filter?: any; label: string; year: number; month: number }>> {
     try {
+      const originalQuery: string = structuredQuery.original_query || '';
+      if (!this.isComparisonIntent(originalQuery)) {
+        return [];
+      }
+
       const filters = structuredQuery.filters || [];
       let queryYear: number | null = null;
       let queryMonths: number[] = [];
