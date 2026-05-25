@@ -2473,10 +2473,13 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                 result['sub_category'] = sub_cat
                 break
 
-        # Year/Month extraction
-        year_match = re.search(r'\b(2024|2025|2026)\b', query_lower)
-        if year_match:
-            result['year'] = int(year_match.group(1))
+        # Year/Month extraction — use findall so "Jan 2025 and Jan 2026" captures both
+        yr_matches_plan = re.findall(r'\b(2024|2025|2026)\b', query_lower)
+        if yr_matches_plan:
+            yr_unique_plan = sorted(set(int(y) for y in yr_matches_plan))
+            result['year'] = yr_unique_plan[0]          # primary year (for plan lookup)
+            if len(yr_unique_plan) > 1:
+                result['years'] = yr_unique_plan        # all years (for multi-year calcs)
 
         month_map = {
             'jan': 1,
@@ -2661,6 +2664,29 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
         """
         filters = intent.setdefault('filters', [])
         existing_cols = {f.get('column') for f in filters}
+
+        # ── Upgrade single-year filter when query mentions multiple years ──────
+        # The LLM often extracts only the first year it sees (e.g. year=2025 for
+        # "Jan 2025 and Jan 2026").  Scan the raw query and, if there are more
+        # years than the intent already covers, replace the single '=' filter
+        # with a multi-value 'IN' filter and add year to group_by.
+        _all_query_years = sorted(set(int(y) for y in re.findall(r'\b(20\d{2})\b', query)))
+        if len(_all_query_years) > 1 and 'year' in existing_cols:
+            _existing_year_f = next(
+                (f for f in filters if f.get('column') == 'year'), None)
+            if _existing_year_f and _existing_year_f.get('operator') == '=':
+                _existing_year_f['operator'] = 'IN'
+                _existing_year_f['value'] = _all_query_years
+                existing_cols.discard('year')   # allow group_by logic below to run
+                _gb = intent.setdefault('group_by', ['region_entity'])
+                if 'year' not in _gb:
+                    intent['group_by'] = _gb + ['year']
+                logger.info(
+                    f"_inject_time_from_query: upgraded single year= to "
+                    f"year IN {_all_query_years} (query has multiple years)"
+                )
+                # Re-sync existing_cols so month logic below doesn't double-add year
+                existing_cols = {f.get('column') for f in filters}
 
         _MONTH_MAP = {
             'january': 1, 'february': 2, 'march': 3, 'april': 4,
@@ -12370,6 +12396,11 @@ Return a JSON object with:
                     f"compile_sql: use_calculation='{_pre_use_calc}' pre-set in intent, "
                     f"dispatching directly to compile_calculation_sql (bypassing LLM routing)"
                 )
+                # Upgrade single-year LLM intent to multi-year when query mentions
+                # multiple years (e.g. "Jan 2025 and Jan 2026" → year IN (2025,2026)).
+                _pre_calc_query = intent.get('original_query', '')
+                if _pre_calc_query:
+                    intent = self._inject_time_from_query(intent, _pre_calc_query)
                 return self.compile_calculation_sql(
                     _pre_use_calc, cube_id, intent, domain)
 
