@@ -9308,79 +9308,216 @@ Return a JSON object with:
             self, where_parts: List[str], params: List, select_cols: str,
             group_by_clause: str, rounding: int) -> Dict[str, Any]:
         """Pyramid Mix by Salary Level Band = Capacity breakdown by salary bands from fact data
-        
+
         Salary bands:
         - 48-51 (Junior)
         - 52-53 (Mid)
         - 54-55 (Senior)
         - 56+ (Leadership)
-        
+
         Formula per band: (Band Capacity / Total Offshore Internal Capacity) * 100
-        Uses cube_fact_data with same filters as pyramid_mix.
+
+        Handles all 4 comparison scenarios:
+          S1 same month/year  → standard single-period path
+          S2 diff months/year → __raw__ OR-pair → cross-period path (GROUP BY entity,band,year,month)
+          S3 same month/years → year IN (Y1,Y2)  → multi-year path   (GROUP BY entity,band,year)
+          S4 diff months/diff years → same __raw__ OR-pair → cross-period path
         """
+        _salary_band_case = (
+            "CASE "
+            "WHEN SPLIT_PART(salary_level, '.', 1) IN ('48', '49', '50', '51') THEN 'SL 48-51' "
+            "WHEN SPLIT_PART(salary_level, '.', 1) IN ('52', '53') THEN 'SL 52-53' "
+            "WHEN SPLIT_PART(salary_level, '.', 1) IN ('54', '55') THEN 'SL 54-55' "
+            "WHEN CAST(SPLIT_PART(salary_level, '.', 1) AS INTEGER) >= 56 THEN 'SL 56-Above' "
+            "ELSE 'Other' END"
+        )
+        _band_order = (
+            "CASE salary_band "
+            "WHEN 'SL 48-51' THEN 1 "
+            "WHEN 'SL 52-53' THEN 2 "
+            "WHEN 'SL 54-55' THEN 3 "
+            "WHEN 'SL 56-Above' THEN 4 "
+            "ELSE 5 END"
+        )
+        _common_filters = (
+            "AND cost_category = 'GB Wise END Capacity' "
+            "AND LOWER(TRIM(resource_type)) = 'internal' "
+            "AND LOWER(TRIM(onsite_offshore)) = 'offshore' "
+            "AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')"
+        )
+
+        # ── S2 / S4: Cross-period short-circuit ───────────────────────────────
+        # Fires when _inject_time_from_query emits a __raw__ OR-pair such as:
+        #   (year=2025 AND month=2) OR (year=2025 AND month=3)   [S2]
+        #   (year=2025 AND month=2) OR (year=2026 AND month=3)   [S4]
+        # The pair key is (year, month) so each requested period gets its own rows.
+        _raw_xm_pairs: list = []
+        _raw_xm_part_idx: int = -1
+        for _i, _p in enumerate(where_parts):
+            _found = re.findall(
+                r'\(\s*year\s*=\s*(\d{4})\s+AND\s+month\s*=\s*(\d{1,2})\s*\)',
+                _p, re.IGNORECASE)
+            if len(_found) >= 2:
+                _raw_xm_pairs = [(int(y), int(m)) for y, m in _found]
+                _raw_xm_part_idx = _i
+                break
+
+        if _raw_xm_pairs:
+            _base_parts = [p for i, p in enumerate(where_parts)
+                           if i != _raw_xm_part_idx]
+            _base_where = " AND ".join(_base_parts) if _base_parts else "TRUE"
+            _period_cond = ' OR '.join(
+                f"(year = {y} AND month = {m})" for y, m in _raw_xm_pairs)
+
+            sql = f"""
+                WITH band_data AS (
+                    SELECT
+                        region_entity, year, month,
+                        {_salary_band_case} AS salary_band,
+                        SUM(capacity) AS band_capacity
+                    FROM cube_fact_data
+                    WHERE {_base_where}
+                      AND ({_period_cond})
+                      {_common_filters}
+                      AND salary_level IS NOT NULL AND salary_level != ''
+                      AND SPLIT_PART(salary_level, '.', 1) ~ '^\\d+$'
+                    GROUP BY region_entity, year, month, {_salary_band_case}
+                ),
+                total_data AS (
+                    SELECT
+                        region_entity, year, month,
+                        SUM(capacity) AS total_capacity
+                    FROM cube_fact_data
+                    WHERE {_base_where}
+                      AND ({_period_cond})
+                      {_common_filters}
+                    GROUP BY region_entity, year, month
+                )
+                SELECT
+                    b.region_entity,
+                    b.year,
+                    b.month,
+                    b.salary_band,
+                    ROUND(b.band_capacity::numeric, {rounding}) AS band_capacity,
+                    ROUND(t.total_capacity::numeric, {rounding}) AS total_capacity,
+                    ROUND(100.0 * b.band_capacity / NULLIF(t.total_capacity, 0),
+                          {rounding}) AS pyramid_mix_pct
+                FROM band_data b
+                JOIN total_data t
+                  ON b.region_entity = t.region_entity
+                 AND b.year = t.year
+                 AND b.month = t.month
+                WHERE b.salary_band != 'Other'
+                ORDER BY b.year, b.month, b.region_entity, {_band_order}
+            """
+            logger.info(
+                f"Generated Pyramid Mix by Salary Level Band SQL "
+                f"(cross-period pairs={_raw_xm_pairs})")
+            return {
+                'success': True,
+                'sql': sql,
+                'params': list(params) + list(params),
+                'calculation_type': 'pyramid_mix_by_salary_level'
+            }
+
+        # ── S3: Multi-year path (same month, different years) ─────────────────
+        # _inject_time_from_query emits year IN (Y1, Y2) AND month = M.
+        # GROUP BY and JOIN must include year so 2025 and 2026 stay separate.
+        _yr_in_vals: list = []
+        for _p in where_parts:
+            _m = re.search(r'year\s+IN\s*\(([^)]+)\)', _p, re.IGNORECASE)
+            if _m:
+                _yr_in_vals = [v.strip() for v in _m.group(1).split(',')]
+                break
+        _is_multi_year = len(_yr_in_vals) > 1
+
         where_clause = " AND ".join(where_parts)
 
+        if _is_multi_year:
+            sql = f"""
+                WITH band_data AS (
+                    SELECT
+                        region_entity, year,
+                        {_salary_band_case} AS salary_band,
+                        SUM(capacity) AS band_capacity
+                    FROM cube_fact_data
+                    WHERE {where_clause}
+                      {_common_filters}
+                      AND salary_level IS NOT NULL AND salary_level != ''
+                      AND SPLIT_PART(salary_level, '.', 1) ~ '^\\d+$'
+                    GROUP BY region_entity, year, {_salary_band_case}
+                ),
+                total_data AS (
+                    SELECT
+                        region_entity, year,
+                        SUM(capacity) AS total_capacity
+                    FROM cube_fact_data
+                    WHERE {where_clause}
+                      {_common_filters}
+                    GROUP BY region_entity, year
+                )
+                SELECT
+                    b.region_entity,
+                    b.year,
+                    b.salary_band,
+                    ROUND(b.band_capacity::numeric, {rounding}) AS band_capacity,
+                    ROUND(t.total_capacity::numeric, {rounding}) AS total_capacity,
+                    ROUND(100.0 * b.band_capacity / NULLIF(t.total_capacity, 0),
+                          {rounding}) AS pyramid_mix_pct
+                FROM band_data b
+                JOIN total_data t
+                  ON b.region_entity = t.region_entity
+                 AND b.year = t.year
+                WHERE b.salary_band != 'Other'
+                ORDER BY b.year, b.region_entity, {_band_order}
+            """
+            logger.info(
+                f"Generated Pyramid Mix by Salary Level Band SQL "
+                f"(multi-year years={_yr_in_vals})")
+            return {
+                'success': True,
+                'sql': sql,
+                'params': list(params) + list(params),
+                'calculation_type': 'pyramid_mix_by_salary_level'
+            }
+
+        # ── S1: Standard single-period path ───────────────────────────────────
         sql = f"""
             WITH band_data AS (
-                SELECT 
+                SELECT
                     region_entity,
-                    CASE 
-                        WHEN SPLIT_PART(salary_level, '.', 1) IN ('48', '49', '50', '51') THEN 'SL 48-51'
-                        WHEN SPLIT_PART(salary_level, '.', 1) IN ('52', '53') THEN 'SL 52-53'
-                        WHEN SPLIT_PART(salary_level, '.', 1) IN ('54', '55') THEN 'SL 54-55'
-                        WHEN CAST(SPLIT_PART(salary_level, '.', 1) AS INTEGER) >= 56 THEN 'SL 56-Above'
-                        ELSE 'Other'
-                    END as salary_band,
-                    SUM(capacity) as band_capacity
+                    {_salary_band_case} AS salary_band,
+                    SUM(capacity) AS band_capacity
                 FROM cube_fact_data
                 WHERE {where_clause}
-                  AND cost_category = 'GB Wise END Capacity'
-                  AND LOWER(TRIM(resource_type)) = 'internal'
-                  AND LOWER(TRIM(onsite_offshore)) = 'offshore'
-                  AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
+                  {_common_filters}
                   AND salary_level IS NOT NULL AND salary_level != ''
-                  AND SPLIT_PART(salary_level, '.', 1) ~ '^\d+$'
-                GROUP BY region_entity, 
-                    CASE 
-                        WHEN SPLIT_PART(salary_level, '.', 1) IN ('48', '49', '50', '51') THEN 'SL 48-51'
-                        WHEN SPLIT_PART(salary_level, '.', 1) IN ('52', '53') THEN 'SL 52-53'
-                        WHEN SPLIT_PART(salary_level, '.', 1) IN ('54', '55') THEN 'SL 54-55'
-                        WHEN CAST(SPLIT_PART(salary_level, '.', 1) AS INTEGER) >= 56 THEN 'SL 56-Above'
-                        ELSE 'Other'
-                    END
+                  AND SPLIT_PART(salary_level, '.', 1) ~ '^\\d+$'
+                GROUP BY region_entity, {_salary_band_case}
             ),
             total_data AS (
-                SELECT 
+                SELECT
                     region_entity,
-                    SUM(capacity) as total_capacity
+                    SUM(capacity) AS total_capacity
                 FROM cube_fact_data
                 WHERE {where_clause}
-                  AND cost_category = 'GB Wise END Capacity'
-                  AND LOWER(TRIM(resource_type)) = 'internal'
-                  AND LOWER(TRIM(onsite_offshore)) = 'offshore'
-                  AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
+                  {_common_filters}
                 GROUP BY region_entity
             )
-            SELECT 
+            SELECT
                 b.region_entity,
                 b.salary_band,
-                ROUND(b.band_capacity::numeric, {rounding}) as band_capacity,
-                ROUND(t.total_capacity::numeric, {rounding}) as total_capacity,
-                ROUND(100.0 * b.band_capacity / NULLIF(t.total_capacity, 0), {rounding}) as pyramid_mix_pct
+                ROUND(b.band_capacity::numeric, {rounding}) AS band_capacity,
+                ROUND(t.total_capacity::numeric, {rounding}) AS total_capacity,
+                ROUND(100.0 * b.band_capacity / NULLIF(t.total_capacity, 0),
+                      {rounding}) AS pyramid_mix_pct
             FROM band_data b
             JOIN total_data t ON b.region_entity = t.region_entity
             WHERE b.salary_band != 'Other'
-            ORDER BY b.region_entity, 
-                CASE b.salary_band 
-                    WHEN 'SL 48-51' THEN 1
-                    WHEN 'SL 52-53' THEN 2
-                    WHEN 'SL 54-55' THEN 3
-                    WHEN 'SL 56-Above' THEN 4
-                    ELSE 5 
-                END
+            ORDER BY b.region_entity, {_band_order}
         """
         logger.info(
-            f"Generated Pyramid Mix by Salary Level Band from fact data")
+            "Generated Pyramid Mix by Salary Level Band from fact data")
         return {
             'success': True,
             'sql': sql,
