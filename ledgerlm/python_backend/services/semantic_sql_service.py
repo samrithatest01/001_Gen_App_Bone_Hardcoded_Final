@@ -7714,8 +7714,7 @@ Return a JSON object with:
                 (f for f in filters if f.get('column') == 'month'), None)
             if (_multi_month_f
                     and isinstance(_multi_month_f.get('value'), list)
-                    and len(_multi_month_f['value']) > 1
-                    and 'month' not in group_cols):
+                    and len(_multi_month_f['value']) > 1):
                 _month_vals = _multi_month_f['value']
                 _year_f = next(
                     (f for f in filters if f.get('column') == 'year'), None)
@@ -7727,23 +7726,26 @@ Return a JSON object with:
                 _is_single_quarter = frozenset(_month_vals) in _QUARTER_MONTH_SETS
                 if _is_multi_year and _is_single_quarter:
                     # Quarter cross-year comparison with YTD cumulative data.
-                    # Each month row is already YTD cumulative — do NOT SUM all months
-                    # (that would triple-count Q1).  Instead keep month in GROUP BY so
-                    # SQL returns per-month YTD values, then pick the LATEST month per
-                    # entity+year via DISTINCT ON.  Result: one row per entity per year
-                    # showing the deepest available YTD figure (e.g. March 2025 row =
-                    # Q1 2025 total; February 2026 row = Q1 2026 YTD through Feb).
-                    group_cols = ['month'] + group_cols
+                    # Each month row is already YTD cumulative — do NOT SUM months
+                    # (that would triple-count Q1).  Keep month in GROUP BY so the
+                    # SQL returns individual monthly YTD rows, then DISTINCT ON picks
+                    # the LATEST month per (entity, year) — that row IS the quarter
+                    # total (e.g. March 2025 = Q1 2025, Feb 2026 = Q1 2026 so far).
+                    # NOTE: fast KPI may already have added month to group_by; ensure
+                    # it is present regardless.
+                    if 'month' not in group_cols:
+                        group_cols = ['month'] + group_cols
                     intent['_quarter_ytd_latest'] = True
                     logger.info(
-                        f"Quarter cross-year comparison (YTD data): keeping month in GROUP BY, "
-                        f"will use DISTINCT ON latest month per entity+year "
+                        f"Quarter cross-year comparison (YTD data): DISTINCT ON latest "
+                        f"month per entity+year "
                         f"(months={_month_vals}, years={_year_f.get('value')})")
                 else:
-                    group_cols = ['month'] + group_cols
-                    logger.info(
-                        f"Auto-added month to group_by for multi-month range: "
-                        f"months={_month_vals}")
+                    if 'month' not in group_cols:
+                        group_cols = ['month'] + group_cols
+                        logger.info(
+                            f"Auto-added month to group_by for multi-month range: "
+                            f"months={_month_vals}")
 
             select_cols = ", ".join(group_cols)
             group_by_clause = ", ".join(group_cols)
