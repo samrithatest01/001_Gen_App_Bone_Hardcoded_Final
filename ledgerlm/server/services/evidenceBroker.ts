@@ -2773,6 +2773,15 @@ All source data is stored as Year-To-Date (YTD) cumulative values. The value for
   • March 2025 value = January + February + March cumulative total
 NEVER sum across multiple month rows to produce a period total — that would multiply-count. When a multi-month table is shown (e.g., Jan, Feb, Mar rows for a quarter query), the LATEST month's value (highest month number) IS the period total. For MoM trend analysis, use the difference between consecutive month values (Feb_value − Jan_value = February's contribution). Always describe single-period figures as "YTD through [Month Year]", never as "MTD".
 
+RULE 10 — PERIOD COMPARISON TABLES (CRITICAL — DO NOT VIOLATE):
+When the Detailed Analysis table has columns from DIFFERENT YEARS (e.g., "March 2025" | "March 2026", or "January 2025" | "January 2026"), this is a CROSS-PERIOD COMPARISON TABLE. Each column is an INDEPENDENT time-period snapshot. These values are NOT additive and must NEVER be summed together.
+  • WRONG: "$314.63M (March 2025) + $296.93M (March 2026) = $611.56M total" — this is a meaningless cross-year sum. Never do this.
+  • WRONG: "Total Revenue across the available periods is $611.56M" — there is no such combined total.
+  • CORRECT: Report each period's value separately and compute the year-over-year (YoY) change.
+  • CORRECT Summary example: "Q1 2025 YTD Revenue for BGSW (India) was $314.63M (through March 2025). Q1 2026 YTD Revenue is $296.93M (through March 2026), a year-over-year decline of $17.70M (−5.6%)."
+  • The DOMINANCE / CONCENTRATION / RATIO observations also must NOT reference a combined total — compare the two period values directly as a YoY change instead.
+  • IDENTIFICATION: If the table column headers contain years (e.g., "March 2025", "March 2026"), it is a period comparison table. Apply this rule immediately.
+
 RULE 9 — CHARTS:
 When the user asks for a chart or a visual, use this exact JSON block format:
 \`\`\`chart
@@ -2794,7 +2803,10 @@ Write the Summary section in your own words, then output the Key Findings, Detai
 EXACTLY as they appear below (do not alter any value, label, chart JSON, or row), then write Key Observations.
 
 ### Summary
-Write 2-3 sentences using only real numbers from AUTHORIZED DATA. Lead with the grand total across all rows. Name the dominant contributor and its % share. If only one row is present, state that single value directly. Never invent numbers not present in the data.
+Write 2-3 sentences using only real numbers from AUTHORIZED DATA.
+• SINGLE-PERIOD TABLE (one period column): Lead with the grand total across all rows. Name the dominant contributor and its % share. If only one row is present, state that single value directly.
+• CROSS-PERIOD COMPARISON TABLE (multiple period columns with different years, e.g. "March 2025" | "March 2026"): DO NOT sum across period columns — see RULE 10. Lead with the period-over-period (YoY/QoQ) comparison: state each period's value and the change between them ($ and %). Never produce a combined cross-year total.
+Never invent numbers not present in the data.
 
 ${context.preBuiltSections}
 
@@ -2808,7 +2820,10 @@ DO NOT generate DOMINANCE, RATIO/SPREAD, CONCENTRATION, or ENTITY COMPARISON obs
 
 2. **BUSINESS CONTEXT** — Provide one meaningful insight about this number: What does its scale imply operationally? (e.g., BGSW is the largest GB entity and this budget represents its full headcount and project cost base for the month.) If total-GB figures are visible anywhere in the AUTHORIZED DATA, compute this entity's share of the total and state it.
 
-3. **PERIOD CONTEXT & DATA COVERAGE** — CRITICAL: If a **### MoM Trend** chart section appears in the REQUIRED RESPONSE STRUCTURE above, output it EXACTLY as written, then state the MoM % change. If only one period exists, state "This is YTD data through [period] — no prior-period comparison available."
+3. **PERIOD CONTEXT & DATA COVERAGE** — CRITICAL:
+   • If the table has multiple period columns from DIFFERENT YEARS (cross-period comparison, e.g. "March 2025" | "March 2026"): Apply RULE 10. State the YoY change: value in period 1, value in period 2, absolute change ($), and % change. Do NOT report a combined total. Example: "Q1 2025 Revenue was $314.63M (through March 2025). Q1 2026 Revenue is $296.93M (through March 2026) — a YoY decline of $17.70M (−5.6%)."
+   • If a **### MoM Trend** chart section appears in the REQUIRED RESPONSE STRUCTURE above: output it EXACTLY as written, then state the MoM % change.
+   • If only one period exists: state "This is YTD data through [period] — no prior-period comparison available."
 
 Do NOT say "only one entity is present, so no comparison is possible" — this is obvious and unhelpful. Simply give the value and its context.`
     : `Write 3-5 sharp, data-driven observations. Every observation MUST reference exact numbers from the Key Findings / Detailed Analysis above. Required analytical patterns:
@@ -2831,7 +2846,10 @@ Base every figure and % on the exact numbers in the table. Compute percentages y
 REQUIRED RESPONSE STRUCTURE:
 
 ### Summary
-Write 2-3 sentences using only real numbers from AUTHORIZED DATA. Lead with the grand total across all rows. Name the dominant contributor and its % share. If only one row is present, state that single value directly. Never invent numbers not present in the data.
+Write 2-3 sentences using only real numbers from AUTHORIZED DATA.
+• SINGLE-PERIOD TABLE (one period column): Lead with the grand total across all rows. Name the dominant contributor and its % share. If only one row is present, state that single value directly.
+• CROSS-PERIOD COMPARISON TABLE (multiple period columns with different years, e.g. "March 2025" | "March 2026"): DO NOT sum across period columns — see RULE 10. Lead with the period-over-period (YoY/QoQ) comparison: state each period's value and the change between them ($ and %). Never produce a combined cross-year total.
+Never invent numbers not present in the data.
 
 ### Key Findings
 [3-5 insight bullets — NOT one bullet per row. Cover: top contributor and its % share, concentration (top N items cover X% of total), any negatives or anomalies, scale range between largest and smallest. Skip any pattern that does not apply. Do NOT list every row individually.]
