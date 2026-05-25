@@ -2752,6 +2752,33 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                 intent['filters'] = filters
                 return intent
 
+            elif _months_differ and not _years_differ:
+                # Same year, different months: "Feb 2025 and Mar 2025"
+                # Cartesian issue does not apply (same year), but we still need per-month
+                # YTD results. Emit __raw__ OR filter in the same format as cross-year so
+                # builders detect it uniformly and produce one row per requested month.
+                # Strip any stale year/month filters the LLM may have set.
+                filters[:] = [f for f in filters if f.get('column') not in ('year', 'month')]
+                _clauses = ' OR '.join(
+                    f'(year = {y} AND month = {m})' for m, y in _ordered_pairs
+                )
+                filters.append({
+                    'column': '__raw__',
+                    'operator': 'RAW',
+                    'value': f'({_clauses})'
+                })
+                _gb = intent.setdefault('group_by', ['region_entity'])
+                for _col in ['month', 'year']:
+                    if _col not in _gb:
+                        _gb = _gb + [_col]
+                intent['group_by'] = _gb
+                logger.info(
+                    f"_inject_time_from_query: same-year different-months pairs {_ordered_pairs} "
+                    f"→ raw OR filter for per-month YTD comparison"
+                )
+                intent['filters'] = filters
+                return intent
+
             elif not _months_differ and _years_differ and 'year' not in existing_cols and 'month' not in existing_cols:
                 # Same month, different years: "Mar 2025 and Mar 2026"
                 # Safe to use year IN (...) AND month = N  (no Cartesian issue)
@@ -9473,6 +9500,103 @@ Return a JSON object with:
         - Outsourcing = External + OFFSHORE, excluding Corporate service areas
         - Total = Avg Offshore + Avg Outsourcing
         """
+        # ── Cross-period short-circuit ────────────────────────────────────────────
+        # When _inject_time_from_query emits a __raw__ OR-pair such as
+        #   "(year=2025 AND month=2) OR (year=2025 AND month=3)"  [same year]
+        #   "(year=2025 AND month=3) OR (year=2026 AND month=1)"  [cross year]
+        # the standard _expand_month_filter_for_ytd path discards year constraints
+        # and produces one aggregate row instead of one row per requested period.
+        # Detect any OR-pair here and build the correct per-period YTD window SQL.
+        _raw_xm_pairs: list = []
+        _raw_xm_part_idx: int = -1
+        for _i, _p in enumerate(where_parts):
+            _found = re.findall(
+                r'\(\s*year\s*=\s*(\d{4})\s+AND\s+month\s*=\s*(\d{1,2})\s*\)',
+                _p, re.IGNORECASE)
+            if len(_found) >= 2:
+                _raw_xm_pairs = [(int(y), int(m)) for y, m in _found]
+                _raw_xm_part_idx = _i
+                break
+
+        if _raw_xm_pairs:
+            # Remove the __raw__ OR-pair from where_parts; keep everything else
+            # (cube_id, entity, …).  The raw pair has no %s so params are unchanged.
+            _base_parts = [p for i, p in enumerate(where_parts)
+                           if i != _raw_xm_part_idx]
+            _sector_inline = self._extract_sector_inline_condition(_base_parts, params)
+            _base_no_sect, _base_params = self._strip_sector_from_where(_base_parts, params)
+            _base_where = " AND ".join(_base_no_sect) if _base_no_sect else "TRUE"
+
+            # YTD data range per period: fetch all months up to each requested month
+            _ytd_cond = ' OR '.join(
+                f"(year = {y} AND month::int <= {m})" for y, m in _raw_xm_pairs
+            )
+            # Final filter: exact requested (year, month) pairs
+            _final_cond = ' OR '.join(
+                f"(year::int = {y} AND month::int = {m})" for y, m in _raw_xm_pairs
+            )
+
+            _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+            _entity_cols = [c for c in _group_cols_list if c not in ('month', 'year')]
+            _ent_str = ', '.join(_entity_cols) if _entity_cols else 'region_entity'
+            _part_by = f"{_ent_str}, year"
+
+            sql = f"""
+                WITH raw AS (
+                    SELECT
+                        {_ent_str}, year, month,
+                        SUM(CASE
+                            WHEN LOWER(TRIM(resource_type)) = 'internal'
+                            AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                            AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
+                            {_sector_inline}
+                            AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                            THEN capacity ELSE 0
+                        END) AS offshore_sum,
+                        SUM(CASE
+                            WHEN LOWER(TRIM(resource_type)) = 'external'
+                            AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                            AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                            AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                            THEN capacity ELSE 0
+                        END) AS outsourcing_sum
+                    FROM cube_fact_data
+                    WHERE {_base_where}
+                      AND ({_ytd_cond})
+                      AND cost_category = 'GB Wise END Capacity'
+                    GROUP BY {_ent_str}, year, month
+                ),
+                ytd_agg AS (
+                    SELECT
+                        {_ent_str}, year, month,
+                        ROUND(SUM(outsourcing_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0), {rounding}) AS outsourcing_capacity,
+                        ROUND(
+                            100.0 * SUM(outsourcing_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING)
+                            / NULLIF(
+                                SUM(offshore_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING)
+                                + SUM(outsourcing_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING),
+                                0
+                            ),
+                            {rounding}
+                        ) AS external_mix_pct
+                    FROM raw
+                )
+                SELECT * FROM ytd_agg
+                WHERE ({_final_cond})
+                ORDER BY year, month
+            """
+            logger.info(
+                f"Generated External Capacity Mix SQL "
+                f"(CROSS-PERIOD pairs={_raw_xm_pairs})"
+            )
+            return {
+                'success': True,
+                'sql': sql,
+                'params': _base_params,
+                'calculation_type': 'external_capacity_mix'
+            }
+
+        # ── Standard single-period path ───────────────────────────────────────────
         # Save original requested months BEFORE YTD expansion
         requested_months = self._extract_requested_month_values(where_parts)
 
