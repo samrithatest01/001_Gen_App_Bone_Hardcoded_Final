@@ -8971,6 +8971,80 @@ Return a JSON object with:
           - Cost Category: 'Attrition' (attrition, month=N only)
                            'GB Wise END Capacity' (capacity, YTD months 1..N)
         """
+        # ── Cross-period short-circuit ────────────────────────────────────────────
+        _raw_xm_pairs: list = []
+        _raw_xm_part_idx: int = -1
+        for _i, _p in enumerate(where_parts):
+            _found = re.findall(
+                r'\(\s*year\s*=\s*(\d{4})\s+AND\s+month\s*=\s*(\d{1,2})\s*\)',
+                _p, re.IGNORECASE)
+            if len(_found) >= 2:
+                _raw_xm_pairs = [(int(y), int(m)) for y, m in _found]
+                _raw_xm_part_idx = _i
+                break
+
+        if _raw_xm_pairs:
+            _base_parts = [p for i, p in enumerate(where_parts)
+                           if i != _raw_xm_part_idx]
+            _base_where = " AND ".join(_base_parts) if _base_parts else "TRUE"
+            _ytd_cond = ' OR '.join(
+                f"(year = {y} AND month::int <= {m})" for y, m in _raw_xm_pairs)
+            _final_cond = ' OR '.join(
+                f"(year::int = {y} AND month::int = {m})" for y, m in _raw_xm_pairs)
+            _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+            _entity_cols = [c for c in _group_cols_list if c not in ('month', 'year')]
+            _ent_str = ', '.join(_entity_cols) if _entity_cols else 'region_entity'
+            _part_by = f"{_ent_str}, year"
+
+            sql = f"""
+                WITH raw AS (
+                    SELECT {_ent_str}, year, month,
+                        SUM(CASE WHEN cost_category = 'Attrition'
+                                 THEN COALESCE(attrition::numeric, 0) ELSE 0 END) AS attr_sum,
+                        SUM(CASE WHEN cost_category = 'GB Wise END Capacity'
+                                 THEN capacity ELSE 0 END) AS cap_sum
+                    FROM cube_fact_data
+                    WHERE {_base_where}
+                      AND ({_ytd_cond})
+                      AND cost_category IN ('Attrition', 'GB Wise END Capacity')
+                      AND LOWER(TRIM(resource_type)) = 'internal'
+                    GROUP BY {_ent_str}, year, month
+                ),
+                ytd_agg AS (
+                    SELECT {_ent_str}, year, month,
+                        ROUND(SUM(attr_sum) OVER (
+                            PARTITION BY {_part_by} ORDER BY month::int
+                            ROWS UNBOUNDED PRECEDING)::numeric, {rounding}) AS ytd_attrition,
+                        ROUND(SUM(cap_sum) OVER (
+                            PARTITION BY {_part_by} ORDER BY month::int
+                            ROWS UNBOUNDED PRECEDING)::numeric, {rounding}) AS avg_capacity,
+                        ROUND(
+                            SUM(attr_sum) OVER (
+                                PARTITION BY {_part_by} ORDER BY month::int
+                                ROWS UNBOUNDED PRECEDING)
+                            * 12.0 * 100.0
+                            / NULLIF(SUM(cap_sum) OVER (
+                                PARTITION BY {_part_by} ORDER BY month::int
+                                ROWS UNBOUNDED PRECEDING), 0),
+                            {rounding}
+                        ) AS attrition_pct
+                    FROM raw
+                )
+                SELECT * FROM ytd_agg
+                WHERE ({_final_cond})
+                ORDER BY year, month
+            """
+            logger.info(
+                f"Generated Attrition % SQL (CROSS-PERIOD pairs={_raw_xm_pairs})"
+            )
+            return {
+                'success': True,
+                'sql': sql,
+                'params': list(params),
+                'calculation_type': 'attrition_pct'
+            }
+
+        # ── Standard single-period path ───────────────────────────────────────────
         # Expand to month IN (1..N) so capacity rows for all YTD months are fetched.
         # Attrition is then restricted inside the CASE WHEN to only month = N.
         ytd_where_parts, ytd_params, max_month = self._expand_month_filter_for_ytd(
@@ -9051,6 +9125,80 @@ Return a JSON object with:
 
         No TBP/CTG plan data is used.
         """
+        # ── Cross-period short-circuit ────────────────────────────────────────────
+        _raw_xm_pairs: list = []
+        _raw_xm_part_idx: int = -1
+        for _i, _p in enumerate(where_parts):
+            _found = re.findall(
+                r'\(\s*year\s*=\s*(\d{4})\s+AND\s+month\s*=\s*(\d{1,2})\s*\)',
+                _p, re.IGNORECASE)
+            if len(_found) >= 2:
+                _raw_xm_pairs = [(int(y), int(m)) for y, m in _found]
+                _raw_xm_part_idx = _i
+                break
+
+        if _raw_xm_pairs:
+            _base_parts = [p for i, p in enumerate(where_parts)
+                           if i != _raw_xm_part_idx]
+            _base_where = " AND ".join(_base_parts) if _base_parts else "TRUE"
+            _ytd_cond = ' OR '.join(
+                f"(year = {y} AND month::int <= {m})" for y, m in _raw_xm_pairs)
+            _final_cond = ' OR '.join(
+                f"(year::int = {y} AND month::int = {m})" for y, m in _raw_xm_pairs)
+            _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+            _entity_cols = [c for c in _group_cols_list if c not in ('month', 'year')]
+            _ent_str = ', '.join(_entity_cols) if _entity_cols else 'region_entity'
+            _part_by = f"{_ent_str}, year"
+
+            sql = f"""
+                WITH raw AS (
+                    SELECT {_ent_str}, year, month,
+                        SUM(CASE WHEN SPLIT_PART(salary_level, '.', 1) IN ('48','49','50','51')
+                                 THEN capacity ELSE 0 END) AS junior_sum,
+                        SUM(capacity) AS total_sum
+                    FROM cube_fact_data
+                    WHERE {_base_where}
+                      AND ({_ytd_cond})
+                      AND cost_category = 'GB Wise END Capacity'
+                      AND LOWER(TRIM(resource_type)) = 'internal'
+                      AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                      AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
+                    GROUP BY {_ent_str}, year, month
+                ),
+                ytd_agg AS (
+                    SELECT {_ent_str}, year, month,
+                        ROUND(SUM(junior_sum) OVER (
+                            PARTITION BY {_part_by} ORDER BY month::int
+                            ROWS UNBOUNDED PRECEDING)::numeric, {rounding}) AS junior_capacity,
+                        ROUND(SUM(total_sum) OVER (
+                            PARTITION BY {_part_by} ORDER BY month::int
+                            ROWS UNBOUNDED PRECEDING)::numeric, {rounding}) AS total_capacity,
+                        ROUND(
+                            100.0 * SUM(junior_sum) OVER (
+                                PARTITION BY {_part_by} ORDER BY month::int
+                                ROWS UNBOUNDED PRECEDING)
+                            / NULLIF(SUM(total_sum) OVER (
+                                PARTITION BY {_part_by} ORDER BY month::int
+                                ROWS UNBOUNDED PRECEDING), 0),
+                            {rounding}
+                        ) AS pyramid_mix_pct
+                    FROM raw
+                )
+                SELECT * FROM ytd_agg
+                WHERE ({_final_cond})
+                ORDER BY year, month
+            """
+            logger.info(
+                f"Generated Pyramid Mix SQL (CROSS-PERIOD pairs={_raw_xm_pairs})"
+            )
+            return {
+                'success': True,
+                'sql': sql,
+                'params': list(params),
+                'calculation_type': 'pyramid_mix'
+            }
+
+        # ── Standard single-period path ───────────────────────────────────────────
         # Both Level and Total use YTD cumulative months (month <= N)
         ytd_where_parts, ytd_params, max_month = self._expand_month_filter_for_ytd(
             where_parts, params)
@@ -9739,6 +9887,92 @@ Return a JSON object with:
         
         Uses two CTEs: one for Revenue at max_month only, one for capacity across all YTD months.
         """
+        # ── Cross-period short-circuit ────────────────────────────────────────────
+        _raw_xm_pairs: list = []
+        _raw_xm_part_idx: int = -1
+        for _i, _p in enumerate(where_parts):
+            _found = re.findall(
+                r'\(\s*year\s*=\s*(\d{4})\s+AND\s+month\s*=\s*(\d{1,2})\s*\)',
+                _p, re.IGNORECASE)
+            if len(_found) >= 2:
+                _raw_xm_pairs = [(int(y), int(m)) for y, m in _found]
+                _raw_xm_part_idx = _i
+                break
+
+        if _raw_xm_pairs:
+            _base_parts = [p for i, p in enumerate(where_parts)
+                           if i != _raw_xm_part_idx]
+            _base_where = " AND ".join(_base_parts) if _base_parts else "TRUE"
+            _ytd_cond = ' OR '.join(
+                f"(year = {y} AND month::int <= {m})" for y, m in _raw_xm_pairs)
+            _final_cond = ' OR '.join(
+                f"(year::int = {y} AND month::int = {m})" for y, m in _raw_xm_pairs)
+            _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+            _entity_cols = [c for c in _group_cols_list if c not in ('month', 'year')]
+            _ent_str = ', '.join(_entity_cols) if _entity_cols else 'region_entity'
+            _part_by = f"{_ent_str}, year"
+
+            sql = f"""
+                WITH rev_cte AS (
+                    SELECT {_ent_str}, year, month,
+                        SUM({amt_col}) AS revenue
+                    FROM cube_fact_data
+                    WHERE {_base_where}
+                      AND ({_final_cond})
+                      AND cost_category = 'Revenue Summary'
+                      AND (include_exclude = 'Include' OR include_exclude IS NULL)
+                    GROUP BY {_ent_str}, year, month
+                ),
+                cap_raw AS (
+                    SELECT {_ent_str}, year, month,
+                        SUM(CASE
+                            WHEN LOWER(TRIM(resource_type)) = 'internal'
+                            AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                            AND (sector IS NULL OR LOWER(TRIM(sector)) != 'internal')
+                            AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                            THEN capacity ELSE 0
+                        END) AS offshore_sum,
+                        SUM(CASE
+                            WHEN LOWER(TRIM(resource_type)) = 'external'
+                            AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                            AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                            AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                            THEN capacity ELSE 0
+                        END) AS outsourcing_sum
+                    FROM cube_fact_data
+                    WHERE {_base_where}
+                      AND ({_ytd_cond})
+                      AND cost_category = 'GB Wise END Capacity'
+                    GROUP BY {_ent_str}, year, month
+                ),
+                cap_ytd AS (
+                    SELECT {_ent_str}, year, month,
+                        ROUND((SUM(offshore_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0))::numeric, {rounding}) AS avg_offshore,
+                        ROUND((SUM(outsourcing_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0))::numeric, {rounding}) AS avg_outsourcing
+                    FROM cap_raw
+                )
+                SELECT
+                    r.{_ent_str}, r.year, r.month,
+                    ROUND(r.revenue::numeric, {rounding}) AS revenue,
+                    c.avg_offshore AS avg_offshore_capacity,
+                    c.avg_outsourcing AS avg_outsourcing_capacity,
+                    ROUND(r.revenue / NULLIF(c.avg_offshore + c.avg_outsourcing, 0) / NULLIF(r.month::int, 0), {rounding}) AS budget_per_capacity
+                FROM rev_cte r
+                LEFT JOIN cap_ytd c ON r.{_ent_str} = c.{_ent_str}
+                    AND r.year::int = c.year::int AND r.month::int = c.month::int
+                ORDER BY r.year, r.month
+            """
+            logger.info(
+                f"Generated Budget per Capacity SQL (CROSS-PERIOD pairs={_raw_xm_pairs})"
+            )
+            return {
+                'success': True,
+                'sql': sql,
+                'params': list(params),
+                'calculation_type': 'budget_per_capacity'
+            }
+
+        # ── Standard single-period path ───────────────────────────────────────────
         ytd_where_parts, ytd_params, max_month = self._expand_month_filter_for_ytd(
             where_parts, params)
 
@@ -9993,6 +10227,74 @@ Return a JSON object with:
         Reference: category_final IN ('Offshore','Onsite') + 'Outsourcing'
         CTG value from MBR file: particulars='Capacity' or 'Total Capacity', sub_category='Average'
         """
+        # ── Cross-period short-circuit ────────────────────────────────────────────
+        _raw_xm_pairs: list = []
+        _raw_xm_part_idx: int = -1
+        for _i, _p in enumerate(where_parts):
+            _found = re.findall(
+                r'\(\s*year\s*=\s*(\d{4})\s+AND\s+month\s*=\s*(\d{1,2})\s*\)',
+                _p, re.IGNORECASE)
+            if len(_found) >= 2:
+                _raw_xm_pairs = [(int(y), int(m)) for y, m in _found]
+                _raw_xm_part_idx = _i
+                break
+
+        if _raw_xm_pairs:
+            _base_parts = [p for i, p in enumerate(where_parts)
+                           if i != _raw_xm_part_idx]
+            _base_where = " AND ".join(_base_parts) if _base_parts else "TRUE"
+            _ytd_cond = ' OR '.join(
+                f"(year = {y} AND month::int <= {m})" for y, m in _raw_xm_pairs)
+            _final_cond = ' OR '.join(
+                f"(year::int = {y} AND month::int = {m})" for y, m in _raw_xm_pairs)
+            _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+            _entity_cols = [c for c in _group_cols_list if c not in ('month', 'year')]
+            _ent_str = ', '.join(_entity_cols) if _entity_cols else 'region_entity'
+            _part_by = f"{_ent_str}, year"
+            _ctg = self.get_ctg_value_sync(
+                cube_id, 'Capacity', 'Average', 'World Wide', 0) if cube_id else 0
+
+            sql = f"""
+                WITH raw AS (
+                    SELECT {_ent_str}, year, month,
+                        SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'internal'
+                                 AND LOWER(TRIM(onsite_offshore)) IN ('offshore', 'onsite')
+                                 THEN capacity ELSE 0 END) AS offshore_sum,
+                        SUM(CASE WHEN LOWER(TRIM(resource_type)) = 'external'
+                                 AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                                 THEN capacity ELSE 0 END) AS outsourcing_sum
+                    FROM cube_fact_data
+                    WHERE {_base_where}
+                      AND ({_ytd_cond})
+                      AND cost_category = 'GB Wise END Capacity'
+                      AND UPPER(TRIM(sector)) != 'INTERNAL'
+                      AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                    GROUP BY {_ent_str}, year, month
+                ),
+                ytd_agg AS (
+                    SELECT {_ent_str}, year, month,
+                        ROUND((SUM(offshore_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0))::numeric, {rounding}) AS offshore_capacity,
+                        ROUND((SUM(outsourcing_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0))::numeric, {rounding}) AS outsourcing_capacity,
+                        ROUND(((SUM(offshore_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING)
+                               + SUM(outsourcing_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING))
+                               / NULLIF(month::int, 0) + {_ctg})::numeric, {rounding}) AS total_capacity_avg
+                    FROM raw
+                )
+                SELECT * FROM ytd_agg
+                WHERE ({_final_cond})
+                ORDER BY year, month
+            """
+            logger.info(
+                f"Generated Total Capacity Avg SQL (CROSS-PERIOD pairs={_raw_xm_pairs})"
+            )
+            return {
+                'success': True,
+                'sql': sql,
+                'params': list(params),
+                'calculation_type': 'total_capacity_avg'
+            }
+
+        # ── Standard single-period path ───────────────────────────────────────────
         # Save original requested months BEFORE YTD expansion for comparison-mode filter
         requested_months = self._extract_requested_month_values(where_parts)
 
@@ -10152,6 +10454,67 @@ Return a JSON object with:
                 "(new_service_area present — capacity data scoped by new_service_area)"
             )
 
+        # ── Cross-period short-circuit ────────────────────────────────────────────
+        _raw_xm_pairs: list = []
+        _raw_xm_part_idx: int = -1
+        for _i, _p in enumerate(where_parts):
+            _found = re.findall(
+                r'\(\s*year\s*=\s*(\d{4})\s+AND\s+month\s*=\s*(\d{1,2})\s*\)',
+                _p, re.IGNORECASE)
+            if len(_found) >= 2:
+                _raw_xm_pairs = [(int(y), int(m)) for y, m in _found]
+                _raw_xm_part_idx = _i
+                break
+
+        if _raw_xm_pairs:
+            _base_parts = [p for i, p in enumerate(where_parts)
+                           if i != _raw_xm_part_idx]
+            _embedded_base = self._embed_params_in_where(_base_parts, list(params))
+            _ytd_cond = ' OR '.join(
+                f"(year = {y} AND month::int <= {m})" for y, m in _raw_xm_pairs)
+            _final_cond = ' OR '.join(
+                f"(year::int = {y} AND month::int = {m})" for y, m in _raw_xm_pairs)
+            _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+            _entity_cols = [c for c in _group_cols_list if c not in ('month', 'year')]
+            _ent_str = ', '.join(_entity_cols) if _entity_cols else 'region_entity'
+            _part_by = f"{_ent_str}, year"
+            _ctg = self.get_ctg_value_sync(
+                cube_id, 'Offshore Capacity', 'Average', 'World Wide', 0) if cube_id else 0
+
+            sql = f"""
+                WITH raw AS (
+                    SELECT {_ent_str}, year, month,
+                        SUM(capacity) AS cap_sum
+                    FROM cube_fact_data
+                    WHERE {_embedded_base}
+                      AND ({_ytd_cond})
+                      AND cost_category = 'GB Wise END Capacity'
+                      AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                      AND LOWER(TRIM(resource_type)) = 'internal'
+                      AND UPPER(TRIM(sector)) != 'INTERNAL'
+                      AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                    GROUP BY {_ent_str}, year, month
+                ),
+                ytd_agg AS (
+                    SELECT {_ent_str}, year, month,
+                        ROUND((SUM(cap_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0) + {_ctg})::numeric, {rounding}) AS offshore_capacity_avg
+                    FROM raw
+                )
+                SELECT * FROM ytd_agg
+                WHERE ({_final_cond})
+                ORDER BY year, month
+            """
+            logger.info(
+                f"Generated Offshore Capacity Avg SQL (CROSS-PERIOD pairs={_raw_xm_pairs})"
+            )
+            return {
+                'success': True,
+                'sql': sql,
+                'params': [],
+                'calculation_type': 'offshore_capacity_avg'
+            }
+
+        # ── Standard single-period path ───────────────────────────────────────────
         # Save original requested months BEFORE YTD expansion
         requested_months = self._extract_requested_month_values(where_parts)
 
@@ -10317,6 +10680,69 @@ Return a JSON object with:
         Mapping: category_final = "Outsourcing" maps to resource_type = 'External'
         CTG value from MBR file: particulars='Outsourcing Capacity', sub_category='Average'
         """
+        # ── Cross-period short-circuit ────────────────────────────────────────────
+        _raw_xm_pairs: list = []
+        _raw_xm_part_idx: int = -1
+        for _i, _p in enumerate(where_parts):
+            _found = re.findall(
+                r'\(\s*year\s*=\s*(\d{4})\s+AND\s+month\s*=\s*(\d{1,2})\s*\)',
+                _p, re.IGNORECASE)
+            if len(_found) >= 2:
+                _raw_xm_pairs = [(int(y), int(m)) for y, m in _found]
+                _raw_xm_part_idx = _i
+                break
+
+        if _raw_xm_pairs:
+            _base_parts = [p for i, p in enumerate(where_parts)
+                           if i != _raw_xm_part_idx]
+            _nosect_parts, _nosect_params = self._strip_sector_from_where(
+                _base_parts, list(params))
+            _nosect_where = " AND ".join(_nosect_parts) if _nosect_parts else "TRUE"
+            _ytd_cond = ' OR '.join(
+                f"(year = {y} AND month::int <= {m})" for y, m in _raw_xm_pairs)
+            _final_cond = ' OR '.join(
+                f"(year::int = {y} AND month::int = {m})" for y, m in _raw_xm_pairs)
+            _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+            _entity_cols = [c for c in _group_cols_list if c not in ('month', 'year')]
+            _ent_str = ', '.join(_entity_cols) if _entity_cols else 'region_entity'
+            _part_by = f"{_ent_str}, year"
+            _ctg = self.get_ctg_value_sync(
+                cube_id, 'Outsourcing Capacity', 'Average', 'World Wide', 0) if cube_id else 0
+
+            sql = f"""
+                WITH raw AS (
+                    SELECT {_ent_str}, year, month,
+                        SUM(capacity) AS cap_sum
+                    FROM cube_fact_data
+                    WHERE {_nosect_where}
+                      AND ({_ytd_cond})
+                      AND cost_category = 'GB Wise END Capacity'
+                      AND LOWER(TRIM(resource_type)) = 'external'
+                      AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                      AND (service_area IS NULL OR service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE'))
+                      AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                    GROUP BY {_ent_str}, year, month
+                ),
+                ytd_agg AS (
+                    SELECT {_ent_str}, year, month,
+                        ROUND((SUM(cap_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0) + {_ctg})::numeric, {rounding}) AS outsourcing_capacity_avg
+                    FROM raw
+                )
+                SELECT * FROM ytd_agg
+                WHERE ({_final_cond})
+                ORDER BY year, month
+            """
+            logger.info(
+                f"Generated Outsourcing Capacity Avg SQL (CROSS-PERIOD pairs={_raw_xm_pairs})"
+            )
+            return {
+                'success': True,
+                'sql': sql,
+                'params': _nosect_params,
+                'calculation_type': 'outsourcing_capacity_avg'
+            }
+
+        # ── Standard single-period path ───────────────────────────────────────────
         # Save original requested months BEFORE YTD expansion
         requested_months = self._extract_requested_month_values(where_parts)
 
@@ -10615,6 +11041,99 @@ Return a JSON object with:
         - Capacity: YTD (Month <= selected month)
         - Revenue: MTD (Month = selected month)
         """
+        # ── Cross-period short-circuit ────────────────────────────────────────────
+        _raw_xm_pairs: list = []
+        _raw_xm_part_idx: int = -1
+        for _i, _p in enumerate(where_parts):
+            _found = re.findall(
+                r'\(\s*year\s*=\s*(\d{4})\s+AND\s+month\s*=\s*(\d{1,2})\s*\)',
+                _p, re.IGNORECASE)
+            if len(_found) >= 2:
+                _raw_xm_pairs = [(int(y), int(m)) for y, m in _found]
+                _raw_xm_part_idx = _i
+                break
+
+        if _raw_xm_pairs:
+            _base_parts = [p for i, p in enumerate(where_parts)
+                           if i != _raw_xm_part_idx]
+            _embedded_base = self._embed_params_in_where(_base_parts, list(params))
+            _ytd_cond = ' OR '.join(
+                f"(year = {y} AND month::int <= {m})" for y, m in _raw_xm_pairs)
+            _final_cond = ' OR '.join(
+                f"(year::int = {y} AND month::int = {m})" for y, m in _raw_xm_pairs)
+            _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+            _entity_cols = [c for c in _group_cols_list if c not in ('month', 'year')]
+            _ent_str = ', '.join(_entity_cols) if _entity_cols else ''
+            _sel_prefix = f"{_ent_str}," if _ent_str else ''
+            _grp_prefix = f"{_ent_str}," if _ent_str else ''
+            _part_by = f"{_ent_str}, year" if _ent_str else "year"
+            _ctg = self.get_ctg_value_sync(
+                cube_id, 'Capacity', 'Average', 'World Wide', 0) if cube_id else 0
+
+            sql = f"""
+                WITH cap_raw AS (
+                    SELECT {_sel_prefix} year, month,
+                        SUM(CASE
+                            WHEN LOWER(TRIM(resource_type)) = 'internal'
+                            AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                            AND UPPER(TRIM(sector)) != 'INTERNAL'
+                            AND service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE')
+                            THEN capacity ELSE 0
+                        END) AS offshore_sum,
+                        SUM(CASE
+                            WHEN LOWER(TRIM(resource_type)) = 'external'
+                            AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                            AND service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE')
+                            AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                            THEN capacity ELSE 0
+                        END) AS outsourcing_sum
+                    FROM cube_fact_data
+                    WHERE {_embedded_base}
+                      AND ({_ytd_cond})
+                      AND cost_category = 'GB Wise END Capacity'
+                    GROUP BY {_grp_prefix} year, month
+                ),
+                cap_ytd AS (
+                    SELECT {_sel_prefix} year, month,
+                        SUM(offshore_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0) + {_ctg} AS avg_offshore,
+                        SUM(outsourcing_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0) AS avg_outsourcing
+                    FROM cap_raw
+                ),
+                rev_cte AS (
+                    SELECT {_sel_prefix} year, month,
+                        SUM({amt_col}) / 1000000.0 AS revenue_millions
+                    FROM cube_fact_data
+                    WHERE {_embedded_base}
+                      AND ({_final_cond})
+                      AND cost_category = 'Revenue Summary'
+                      AND include_exclude = 'Include'
+                      AND COALESCE(service_area, '') NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE')
+                    GROUP BY {_grp_prefix} year, month
+                )
+                SELECT
+                    r.year, r.month,
+                    ROUND(r.revenue_millions::numeric, {rounding}) AS budget_millions,
+                    ROUND((COALESCE(c.avg_offshore, 0) + COALESCE(c.avg_outsourcing, 0))::numeric, {rounding}) AS avg_capacity,
+                    ROUND(
+                        (r.revenue_millions * 1000000.0 / NULLIF(COALESCE(c.avg_offshore, 0) + COALESCE(c.avg_outsourcing, 0), 0)) / NULLIF(r.month::int, 0),
+                        {rounding}
+                    ) AS budget_per_avg_capacity
+                FROM rev_cte r
+                LEFT JOIN cap_ytd c ON r.year::int = c.year::int AND r.month::int = c.month::int
+                ORDER BY r.year, r.month
+            """
+            logger.info(
+                f"Generated Budget per Avg Cap WW SQL (CROSS-PERIOD pairs={_raw_xm_pairs})"
+            )
+            sql = sql.replace('%', '%%')
+            return {
+                'success': True,
+                'sql': sql,
+                'params': [],
+                'calculation_type': 'budget_per_avg_capacity_ww'
+            }
+
+        # ── Standard single-period path ───────────────────────────────────────────
         # Expand month filter for YTD capacity: if month=2, change to month IN (1,2)
         ytd_where_parts, ytd_params, max_month = self._expand_month_filter_for_ytd(
             where_parts, params)
@@ -10761,6 +11280,113 @@ Return a JSON object with:
         logger.info(f"Budget Entity ENTRY - where_parts: {where_parts}")
         logger.info(f"Budget Entity ENTRY - params: {params}")
 
+        # ── Cross-period short-circuit ────────────────────────────────────────────
+        _raw_xm_pairs: list = []
+        _raw_xm_part_idx: int = -1
+        for _i, _p in enumerate(where_parts):
+            _found = re.findall(
+                r'\(\s*year\s*=\s*(\d{4})\s+AND\s+month\s*=\s*(\d{1,2})\s*\)',
+                _p, re.IGNORECASE)
+            if len(_found) >= 2:
+                _raw_xm_pairs = [(int(y), int(m)) for y, m in _found]
+                _raw_xm_part_idx = _i
+                break
+
+        if _raw_xm_pairs:
+            _base_parts = [p for i, p in enumerate(where_parts)
+                           if i != _raw_xm_part_idx]
+            _embedded_base = self._embed_params_in_where(_base_parts, list(params))
+            _nosect_parts, _nosect_params = self._strip_sector_from_where(
+                _base_parts, list(params))
+            _nosect_embedded = self._embed_params_in_where(_nosect_parts, _nosect_params)
+            _ytd_cond = ' OR '.join(
+                f"(year = {y} AND month::int <= {m})" for y, m in _raw_xm_pairs)
+            _final_cond = ' OR '.join(
+                f"(year::int = {y} AND month::int = {m})" for y, m in _raw_xm_pairs)
+            _group_cols_list = [c.strip() for c in group_by_clause.split(',')]
+            _time_cols_set = {'month', 'year'}
+            _entity_col = next(
+                (c for c in _group_cols_list if c not in _time_cols_set), 'region_entity')
+            _entity_cols = [c for c in _group_cols_list if c not in _time_cols_set]
+            _ent_str = ', '.join(_entity_cols) if _entity_cols else 'region_entity'
+            _part_by = f"{_ent_str}, year"
+
+            sql = f"""
+            WITH offshore_raw AS (
+                SELECT {_ent_str}, year, month, SUM(capacity) AS cap_sum
+                FROM cube_fact_data
+                WHERE {_embedded_base}
+                  AND ({_ytd_cond})
+                  AND cost_category = 'GB Wise END Capacity'
+                  AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                  AND LOWER(TRIM(resource_type)) = 'internal'
+                  AND UPPER(TRIM(sector)) != 'INTERNAL'
+                  AND service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE')
+                GROUP BY {_ent_str}, year, month
+            ),
+            offshore_avg AS (
+                SELECT {_ent_str}, year, month,
+                    SUM(cap_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0) AS offshore_avg_cap,
+                    month::int AS month_count
+                FROM offshore_raw
+            ),
+            outsourcing_raw AS (
+                SELECT {_ent_str}, year, month, SUM(capacity) AS cap_sum
+                FROM cube_fact_data
+                WHERE {_nosect_embedded}
+                  AND ({_ytd_cond})
+                  AND cost_category = 'GB Wise END Capacity'
+                  AND LOWER(TRIM(onsite_offshore)) = 'offshore'
+                  AND LOWER(TRIM(resource_type)) = 'external'
+                  AND service_area NOT IN ('Corporate', 'RBEI_CORPORATE', 'SDS_CORPORATE')
+                  AND employee_number IS NOT NULL AND employee_number != '' AND employee_number != '0' AND employee_number != '0.0'
+                GROUP BY {_ent_str}, year, month
+            ),
+            outsourcing_avg AS (
+                SELECT {_ent_str}, year, month,
+                    SUM(cap_sum) OVER (PARTITION BY {_part_by} ORDER BY month::int ROWS UNBOUNDED PRECEDING) / NULLIF(month::int, 0) AS outsourcing_avg_cap,
+                    month::int AS month_count
+                FROM outsourcing_raw
+            ),
+            revenue AS (
+                SELECT {_ent_str}, year, month,
+                    SUM({amt_col}) / 1000000.0 AS revenue_millions
+                FROM cube_fact_data
+                WHERE {_embedded_base}
+                  AND ({_final_cond})
+                  AND cost_category = 'Revenue Summary'
+                GROUP BY {_ent_str}, year, month
+            )
+            SELECT
+                r.{_entity_col}, r.year, r.month,
+                ROUND(r.revenue_millions::numeric, {rounding}) AS revenue_millions,
+                ROUND(COALESCE(o.offshore_avg_cap, 0)::numeric, {rounding}) AS avg_offshore_cap,
+                ROUND(COALESCE(ou.outsourcing_avg_cap, 0)::numeric, {rounding}) AS avg_outsourcing_cap,
+                ROUND((COALESCE(o.offshore_avg_cap, 0) + COALESCE(ou.outsourcing_avg_cap, 0))::numeric, {rounding}) AS avg_total_capacity,
+                COALESCE(o.month_count, 1) AS months_used,
+                ROUND(
+                    (r.revenue_millions * 1000000.0 / NULLIF(COALESCE(o.offshore_avg_cap, 0) + COALESCE(ou.outsourcing_avg_cap, 0), 0)) / NULLIF(r.month::int, 0),
+                    {rounding}
+                ) AS budget_per_avg_capacity
+            FROM revenue r
+            LEFT JOIN offshore_avg o ON r.{_entity_col} = o.{_entity_col}
+                AND r.year::int = o.year::int AND r.month::int = o.month_count
+            LEFT JOIN outsourcing_avg ou ON r.{_entity_col} = ou.{_entity_col}
+                AND r.year::int = ou.year::int AND r.month::int = ou.month_count
+            ORDER BY r.year, r.month, budget_per_avg_capacity DESC
+            """
+            logger.info(
+                f"Generated Budget per Avg Cap Entity SQL (CROSS-PERIOD pairs={_raw_xm_pairs})"
+            )
+            sql = sql.replace('%', '%%')
+            return {
+                'success': True,
+                'sql': sql,
+                'params': [],
+                'calculation_type': 'budget_per_avg_capacity_entity'
+            }
+
+        # ── Standard single-period path ───────────────────────────────────────────
         # Get YTD where parts for capacity, but keep original for revenue
         ytd_where_parts, ytd_params, max_month = self._expand_month_filter_for_ytd(
             where_parts, params)
