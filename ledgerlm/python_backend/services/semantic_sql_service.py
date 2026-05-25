@@ -2662,6 +2662,15 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
           wrong rows (e.g. Mar 2025 and Jan 2026 that were never asked for). Instead we
           emit a single __raw__ OR filter: (year=2025 AND month=1) OR (year=2026 AND month=3).
         """
+        # Skip entirely when fast KPI has already set a paired OR filter
+        # (e.g. cross-quarter cross-year: "Q1 2025 and Q2 2026" already handled).
+        if intent.get('_time_filter_handled'):
+            logger.info(
+                "_inject_time_from_query: skipping — time filters already "
+                "handled upstream (cross-quarter cross-year OR filter set)"
+            )
+            return intent
+
         filters = intent.setdefault('filters', [])
         existing_cols = {f.get('column') for f in filters}
 
@@ -5629,31 +5638,88 @@ Return a JSON object with:
             (r'\b(?:third|3rd)\s+quarter\b', [7, 8, 9]),
             (r'\b(?:fourth|4th)\s+quarter\b', [10, 11, 12]),
         ]
-        _fkpi_all_q_months: List[int] = []
-        _fkpi_qrange = re.search(r'\bq([1-4])\s*(?:to|through|thru|\-)\s*q([1-4])\b', query_lower)
-        if _fkpi_qrange:
-            _qs, _qe = int(_fkpi_qrange.group(1)), int(_fkpi_qrange.group(2))
-            for _qi in range(min(_qs, _qe), max(_qs, _qe) + 1):
-                _fkpi_all_q_months.extend(_quarter_map[f'q{_qi}'])
-        else:
-            for _q_key, _q_months in _quarter_map.items():
-                if re.search(r'\b' + _q_key + r'\b', query_lower):
-                    _fkpi_all_q_months.extend(_q_months)
-            if not _fkpi_all_q_months:
-                for _tpat, _tqm in _fkpi_text_quarter_patterns:
-                    if re.search(_tpat, query_lower):
-                        _fkpi_all_q_months.extend(_tqm)
-        _quarter_detected = bool(_fkpi_all_q_months)
-        if _quarter_detected:
-            _fkpi_q_months = sorted(set(_fkpi_all_q_months))
+
+        # ── Cross-quarter cross-year detection: "Q1 2025 and Q2 2026" ─────────
+        # Pattern matches "Q<n> YYYY" or "YYYY Q<n>" anywhere in the query.
+        # When DIFFERENT quarters are paired with DIFFERENT years, a flat
+        # "month IN [...all...] AND year IN [...all...]" filter would be a
+        # wrong Cartesian product (returns Q2 2025 data when user wants Q2 2026).
+        # Instead emit one OR clause per (quarter, year) pair.
+        _fkpi_qy_pat = re.compile(
+            r'\bq([1-4])\s+(20\d{2})\b|\b(20\d{2})\s+q([1-4])\b',
+            re.IGNORECASE
+        )
+        _fkpi_qy_pairs: List[tuple] = []
+        _fkpi_qy_seen: set = set()
+        for _qym in _fkpi_qy_pat.finditer(query_lower):
+            if _qym.group(1) and _qym.group(2):
+                _qn, _yr = int(_qym.group(1)), int(_qym.group(2))
+            else:
+                _qn, _yr = int(_qym.group(4)), int(_qym.group(3))
+            if (_qn, _yr) not in _fkpi_qy_seen:
+                _fkpi_qy_pairs.append((_qn, _yr))
+                _fkpi_qy_seen.add((_qn, _yr))
+
+        _fkpi_cross_qy = (
+            len(_fkpi_qy_pairs) >= 2
+            and len(set(qn for qn, _ in _fkpi_qy_pairs)) > 1   # different quarters
+            and len(set(yr for _, yr in _fkpi_qy_pairs)) > 1    # different years
+        )
+
+        _quarter_detected = False
+        if _fkpi_cross_qy:
+            # Different quarters paired with different years: build per-pair OR filter.
+            # e.g. "Q1 2025 and Q2 2026" →
+            #   (year=2025 AND month IN (1,2,3)) OR (year=2026 AND month IN (4,5,6))
+            _clauses = ' OR '.join(
+                '(year = {} AND month IN ({}))'.format(
+                    yr, ', '.join(str(m) for m in _quarter_map[f'q{qn}'])
+                )
+                for qn, yr in _fkpi_qy_pairs
+            )
+            intent['filters'] = [f for f in intent.get('filters', [])
+                                  if f.get('column') not in ('year', 'month', '__raw__')]
             intent['filters'].append({
-                'column': 'month',
-                'operator': 'IN',
-                'value': _fkpi_q_months
+                'column': '__raw__', 'operator': 'RAW', 'value': f'({_clauses})'
             })
-            if 'month' not in intent.get('group_by', []):
-                intent['group_by'] = ['month'] + intent.get('group_by', ['region_entity'])
-            logger.info(f"Fast KPI: quarters detected → months {_fkpi_q_months}")
+            _gb = intent.setdefault('group_by', ['region_entity'])
+            for _col in ['month', 'year']:
+                if _col not in _gb:
+                    _gb = _gb + [_col]
+            intent['group_by'] = _gb
+            intent['_quarter_ytd_latest'] = True
+            intent['_time_filter_handled'] = True
+            _quarter_detected = True
+            logger.info(
+                f"Fast KPI: cross-quarter cross-year {_fkpi_qy_pairs} "
+                f"→ OR filter; quarter_ytd_latest=True"
+            )
+        else:
+            _fkpi_all_q_months: List[int] = []
+            _fkpi_qrange = re.search(r'\bq([1-4])\s*(?:to|through|thru|\-)\s*q([1-4])\b', query_lower)
+            if _fkpi_qrange:
+                _qs, _qe = int(_fkpi_qrange.group(1)), int(_fkpi_qrange.group(2))
+                for _qi in range(min(_qs, _qe), max(_qs, _qe) + 1):
+                    _fkpi_all_q_months.extend(_quarter_map[f'q{_qi}'])
+            else:
+                for _q_key, _q_months in _quarter_map.items():
+                    if re.search(r'\b' + _q_key + r'\b', query_lower):
+                        _fkpi_all_q_months.extend(_q_months)
+                if not _fkpi_all_q_months:
+                    for _tpat, _tqm in _fkpi_text_quarter_patterns:
+                        if re.search(_tpat, query_lower):
+                            _fkpi_all_q_months.extend(_tqm)
+            _quarter_detected = bool(_fkpi_all_q_months)
+            if _quarter_detected:
+                _fkpi_q_months = sorted(set(_fkpi_all_q_months))
+                intent['filters'].append({
+                    'column': 'month',
+                    'operator': 'IN',
+                    'value': _fkpi_q_months
+                })
+                if 'month' not in intent.get('group_by', []):
+                    intent['group_by'] = ['month'] + intent.get('group_by', ['region_entity'])
+                logger.info(f"Fast KPI: quarters detected → months {_fkpi_q_months}")
 
         if not _quarter_detected:
             # Range detection: "jan to mar", "january to march", "jan - mar", "jan thru mar"

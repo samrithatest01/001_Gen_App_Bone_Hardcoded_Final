@@ -786,34 +786,34 @@ export class EvidenceBroker {
           return { m: parseInt(k.slice(us + 1), 10), y: k.slice(0, us) as string | number };
         });
 
-      // Quarter YTD collapse: when all months across multiple years fall within
-      // the SAME calendar quarter (e.g. Jan–Mar 2025 + Jan–Mar 2026), the source
-      // data is YTD cumulative — the LATEST available month per year IS the
-      // quarter total (March 2025 = Q1 2025 total; Feb 2026 = Q1 2026 so far).
-      // Collapse sortedPeriods to one period per year (max month) so the table
-      // shows "March 2025 | March 2026" instead of six individual month columns.
-      // This applies to ALL metrics (revenue, budget, costs, etc.) universally.
+      // Quarter YTD collapse: when data spans multiple years and every year's
+      // months all fall within a single calendar quarter (possibly different
+      // quarters per year), the source data is YTD cumulative — the LATEST
+      // available month for each year IS that quarter's total.
+      // e.g. Q1 2025 vs Q1 2026 → March 2025 | March 2026 (same quarter)
+      //      Q1 2025 vs Q2 2026 → March 2025 | June 2026  (different quarters)
+      // Collapses sortedPeriods to one period per year (max month for that year).
+      // Applies to ALL metrics universally (revenue, budget, costs, etc.).
       {
-        const _years = Array.from(new Set(sortedPeriods.map((p) => p.y)));
-        if (_years.length > 1) {
-          const _QUARTER_SETS = [
-            new Set([1, 2, 3]), new Set([4, 5, 6]),
-            new Set([7, 8, 9]), new Set([10, 11, 12]),
-          ];
-          const _allMonths = sortedPeriods.map((p) => p.m);
-          const _inSameQuarter = _QUARTER_SETS.some((qs) =>
-            _allMonths.every((m) => qs.has(m)),
+        const _QUARTER_SETS = [
+          new Set([1, 2, 3]),
+          new Set([4, 5, 6]),
+          new Set([7, 8, 9]),
+          new Set([10, 11, 12]),
+        ];
+        const _yearGroups = new Map<string | number, number[]>();
+        sortedPeriods.forEach(({ m, y }) => {
+          if (!_yearGroups.has(y)) _yearGroups.set(y, []);
+          _yearGroups.get(y)!.push(m);
+        });
+        if (_yearGroups.size > 1) {
+          const _everyYearInOneQuarter = Array.from(_yearGroups.values()).every(
+            (months) => _QUARTER_SETS.some((qs) => months.every((m) => qs.has(m))),
           );
-          if (_inSameQuarter) {
-            const _latestByYear = new Map<string | number, number>();
-            sortedPeriods.forEach(({ m, y }) => {
-              if (!_latestByYear.has(y) || m > _latestByYear.get(y)!) {
-                _latestByYear.set(y, m);
-              }
-            });
-            const _collapsed = Array.from(_latestByYear.entries())
+          if (_everyYearInOneQuarter) {
+            const _collapsed = Array.from(_yearGroups.entries())
               .sort(([ya], [yb]) => String(ya).localeCompare(String(yb)))
-              .map(([y, m]) => ({ m, y }));
+              .map(([y, months]) => ({ m: Math.max(...months), y }));
             if (_collapsed.length < sortedPeriods.length) {
               sortedPeriods.splice(0, sortedPeriods.length, ..._collapsed);
             }
