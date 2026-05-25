@@ -2719,7 +2719,7 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                 _ordered_pairs.append((mnum, year))
                 _seen_pair_set.add((mnum, year))
 
-        if len(_ordered_pairs) >= 2 and 'year' not in existing_cols and 'month' not in existing_cols:
+        if len(_ordered_pairs) >= 2:
             _pair_months = [p[0] for p in _ordered_pairs]
             _pair_years  = [p[1] for p in _ordered_pairs]
             _months_differ = len(set(_pair_months)) > 1
@@ -2727,7 +2727,11 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
 
             if _months_differ and _years_differ:
                 # True cross-month cross-year: must use OR to avoid Cartesian product.
-                # e.g. "Jan 2025 and Mar 2026" → (year=2025 AND month=1) OR (year=2026 AND month=3)
+                # e.g. "Jan 2025 and Feb 2026" → (year=2025 AND month=1) OR (year=2026 AND month=2)
+                # NOTE: this branch fires regardless of whether year/month already exist in
+                # filters (the upgrade-single-year block may have set year IN [...] AND month=M
+                # which is wrong for cross-month queries). Strip those stale filters first.
+                filters[:] = [f for f in filters if f.get('column') not in ('year', 'month')]
                 _clauses = ' OR '.join(
                     f'(year = {y} AND month = {m})' for m, y in _ordered_pairs
                 )
@@ -2748,9 +2752,11 @@ IMPORTANT: When in doubt, preserve the original text. Only fix clear typos."""
                 intent['filters'] = filters
                 return intent
 
-            elif not _months_differ:
+            elif not _months_differ and _years_differ and 'year' not in existing_cols and 'month' not in existing_cols:
                 # Same month, different years: "Mar 2025 and Mar 2026"
                 # Safe to use year IN (...) AND month = N  (no Cartesian issue)
+                # Only add when not already set (the upgrade-single-year block above may have
+                # already handled this path and the result is correct).
                 _yr_unique = sorted(set(_pair_years))
                 filters.append({'column': 'year', 'operator': 'IN', 'value': _yr_unique})
                 filters.append({'column': 'month', 'operator': '=', 'value': _pair_months[0]})
@@ -10846,14 +10852,24 @@ Return a JSON object with:
         # Embed all intent filters as literals into the WHERE clause
         raw_where = self._embed_params_in_where(where_parts, params)
 
-        # Detect multi-year: "year IN (2025, 2026)" → need GROUP BY year so each
-        # year appears as its own row instead of being SUM-ed together into one number.
+        # Detect multi-year: "year IN (2025, 2026)" or multiple "year = N" occurrences
+        # (the latter appears in __raw__ OR-pair filters like
+        # "(year=2025 AND month=1) OR (year=2026 AND month=2)").
         _year_in_match = re.search(r'\byear\s+IN\s*\(([^)]+)\)', raw_where, re.IGNORECASE)
+        _year_eq_all   = re.findall(r'\byear\s*=\s*(\d{4})\b', raw_where, re.IGNORECASE)
         _is_multi_year_gb = False
         if _year_in_match:
             _yr_vals = [int(x.strip()) for x in _year_in_match.group(1).split(',')
                         if x.strip().lstrip('-').isdigit()]
             _is_multi_year_gb = len(_yr_vals) > 1
+        elif _year_eq_all:
+            _is_multi_year_gb = len(set(int(v) for v in _year_eq_all)) > 1
+
+        # For __raw__ OR-pair cross-month cross-year queries the month values also differ
+        # per year (e.g. month=1 and month=2).  Detect this so we use GROUP BY year, month.
+        _month_eq_all = (re.findall(r'\bmonth\s*=\s*(\d{1,2})\b', raw_where, re.IGNORECASE)
+                         if _is_multi_year_gb else [])
+        _is_cross_month_cross_year = _is_multi_year_gb and len(set(_month_eq_all)) > 1
 
         # MTD: keep the specific month asked — do NOT convert to cumulative <= N.
         # Case 1: "month = N"  (normal path — leave as-is, just read the value)
@@ -10900,9 +10916,12 @@ Return a JSON object with:
         is_multi_entity_gbrev = bool(_ent_in_match)
 
         # Use per-month breakdown when: (a) multiple months explicitly requested via IN,
-        # or (b) caller's group_by_clause contains 'month' (e.g. "which month" queries)
+        # (b) caller's group_by_clause contains 'month' (e.g. "which month" queries), or
+        # (c) cross-month cross-year __raw__ OR-pair (months differ per year)
         caller_month_group_gb = 'month' in group_by_clause.lower()
-        use_month_breakdown_gb = is_multi_month_gb or (caller_month_group_gb and max_month is None)
+        use_month_breakdown_gb = (is_multi_month_gb
+                                  or (caller_month_group_gb and max_month is None)
+                                  or _is_cross_month_cross_year)
 
         if is_multi_entity_gbrev:
             if use_month_breakdown_gb:
