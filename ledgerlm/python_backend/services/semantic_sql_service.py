@@ -7726,11 +7726,19 @@ Return a JSON object with:
                 )
                 _is_single_quarter = frozenset(_month_vals) in _QUARTER_MONTH_SETS
                 if _is_multi_year and _is_single_quarter:
-                    # Quarter cross-year comparison: do NOT add month to GROUP BY.
-                    # SQL will GROUP BY entity+year → one total per year (Q1 2025 vs Q1 2026).
+                    # Quarter cross-year comparison with YTD cumulative data.
+                    # Each month row is already YTD cumulative — do NOT SUM all months
+                    # (that would triple-count Q1).  Instead keep month in GROUP BY so
+                    # SQL returns per-month YTD values, then pick the LATEST month per
+                    # entity+year via DISTINCT ON.  Result: one row per entity per year
+                    # showing the deepest available YTD figure (e.g. March 2025 row =
+                    # Q1 2025 total; February 2026 row = Q1 2026 YTD through Feb).
+                    group_cols = ['month'] + group_cols
+                    intent['_quarter_ytd_latest'] = True
                     logger.info(
-                        f"Quarter cross-year comparison: suppressing month in GROUP BY "
-                        f"(months={_month_vals} = one quarter, years={_year_f.get('value')})")
+                        f"Quarter cross-year comparison (YTD data): keeping month in GROUP BY, "
+                        f"will use DISTINCT ON latest month per entity+year "
+                        f"(months={_month_vals}, years={_year_f.get('value')})")
                 else:
                     group_cols = ['month'] + group_cols
                     logger.info(
@@ -7831,7 +7839,8 @@ Return a JSON object with:
                     return self._build_revenue_sql(where_parts, params,
                                                    select_cols,
                                                    group_by_clause, rounding
-                                                   or 0, amt_col)
+                                                   or 0, amt_col,
+                                                   quarter_ytd_latest=intent.get('_quarter_ytd_latest', False))
                 elif catalog_key == 'gb_pl_revenue':
                     return self._build_gb_pl_revenue_sql(
                         where_parts, params, select_cols, group_by_clause,
@@ -8146,7 +8155,8 @@ Return a JSON object with:
             elif 'revenue' in calc_name_lower:
                 return self._build_revenue_sql(where_parts, params,
                                                select_cols, group_by_clause,
-                                               rounding or 0, amt_col)
+                                               rounding or 0, amt_col,
+                                               quarter_ytd_latest=intent.get('_quarter_ytd_latest', False))
 
             # Cost breakdown metrics
             elif 'travel cost' in calc_name_lower or 'travel expense' in calc_name_lower:
@@ -11807,17 +11817,44 @@ Return a JSON object with:
     def _build_revenue_sql(self, where_parts: List[str], params: List,
                            select_cols: str, group_by_clause: str,
                            rounding: int,
-                           amt_col: str = 'amount_usd') -> Dict[str, Any]:
+                           amt_col: str = 'amount_usd',
+                           quarter_ytd_latest: bool = False) -> Dict[str, Any]:
         """
         Revenue (MTD or Summary) - simple SUM of Revenue Summary by entity
         Formula: SUM(amount_usd or amount_inr) WHERE cost_category = 'Revenue Summary'
         Supports INR via amt_col='amount_inr'.
+
+        quarter_ytd_latest=True: data is YTD cumulative per month row.
+          For quarter cross-year queries (e.g. "Q1 2025 vs Q1 2026"), summing all
+          3 months would triple-count.  Instead we GROUP BY month+entity+year and
+          pick only the LATEST month per (entity, year) via DISTINCT ON — that row
+          already contains the full quarter's cumulative total.
         """
         where_clause_with_values = self._embed_params_in_where(
             where_parts, params)
 
         col_alias = 'revenue_inr' if amt_col == 'amount_inr' else 'revenue'
-        sql = f"""
+
+        if quarter_ytd_latest:
+            # Strip 'month' from group_by to get the entity key for DISTINCT ON.
+            # group_by_clause is "month, region_entity, year" (month always first).
+            _gb_parts = [c.strip() for c in group_by_clause.split(',')]
+            _entity_key = ', '.join(c for c in _gb_parts if c != 'month')
+            sql = f"""
+            SELECT DISTINCT ON ({_entity_key})
+                {select_cols},
+                ROUND((SUM({amt_col}) / 1000000.0)::numeric, {rounding}) as {col_alias}
+            FROM cube_fact_data
+            WHERE {where_clause_with_values}
+              AND cost_category = 'Revenue Summary'
+            GROUP BY {group_by_clause}
+            ORDER BY {_entity_key}, month DESC
+        """
+            logger.info(
+                f"Generated Quarter YTD Revenue SQL (DISTINCT ON latest month per entity+year, "
+                f"column={amt_col}, alias={col_alias})")
+        else:
+            sql = f"""
             SELECT 
                 {select_cols},
                 ROUND((SUM({amt_col}) / 1000000.0)::numeric, {rounding}) as {col_alias}
@@ -11827,7 +11864,7 @@ Return a JSON object with:
             GROUP BY {group_by_clause}
             ORDER BY {col_alias} DESC
         """
-        logger.info(f"Generated Revenue SQL (column={amt_col}, alias={col_alias}, divided by 1M)")
+            logger.info(f"Generated Revenue SQL (column={amt_col}, alias={col_alias}, divided by 1M)")
         sql = sql.replace('%', '%%')
         return {
             'success': True,
