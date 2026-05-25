@@ -817,6 +817,17 @@ export class QueryOrchestrator {
         return [];
       }
 
+      // If the raw query text mentions 2+ distinct years, the primary SQL already
+      // handles them via year IN (...) GROUP BY year.  Skip comparison entirely
+      // regardless of what the intent filters say (they may not be upgraded yet).
+      const rawQueryYears = [...new Set(
+        [...originalQuery.matchAll(/\b(20\d{2})\b/g)].map(m => parseInt(m[1]))
+      )];
+      if (rawQueryYears.length >= 2) {
+        console.log(`📊 Comparison query skipped: query text has ${rawQueryYears.length} years (${rawQueryYears.join(', ')})`);
+        return [];
+      }
+
       const filters = structuredQuery.filters || [];
       let queryYear: number | null = null;
       let queryYears: number[] = [];   // all explicitly requested years

@@ -10846,6 +10846,15 @@ Return a JSON object with:
         # Embed all intent filters as literals into the WHERE clause
         raw_where = self._embed_params_in_where(where_parts, params)
 
+        # Detect multi-year: "year IN (2025, 2026)" → need GROUP BY year so each
+        # year appears as its own row instead of being SUM-ed together into one number.
+        _year_in_match = re.search(r'\byear\s+IN\s*\(([^)]+)\)', raw_where, re.IGNORECASE)
+        _is_multi_year_gb = False
+        if _year_in_match:
+            _yr_vals = [int(x.strip()) for x in _year_in_match.group(1).split(',')
+                        if x.strip().lstrip('-').isdigit()]
+            _is_multi_year_gb = len(_yr_vals) > 1
+
         # MTD: keep the specific month asked — do NOT convert to cumulative <= N.
         # Case 1: "month = N"  (normal path — leave as-is, just read the value)
         month_match = re.search(r'\bmonth\s*=\s*(\d{1,2})\b', raw_where,
@@ -10912,8 +10921,23 @@ Return a JSON object with:
                     ORDER BY year, month, region_entity
                 """
             else:
-                # Multi-entity, single period aggregate
-                sql = f"""
+                # Multi-entity, single period — add year to GROUP BY when multi-year
+                if _is_multi_year_gb:
+                    sql = f"""
+                    SELECT
+                        region_entity,
+                        year,
+                        ROUND((SUM({amt_col}) / 1000000.0)::numeric, {rounding}) AS {col_alias}
+                    FROM cube_fact_data
+                    WHERE {raw_where}
+                      AND cost_category = 'Revenue Summary'
+                      AND COALESCE(TRIM(order_reason), 'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2')
+                      AND NOT starts_with(COALESCE(TRIM(gl_account), 'x'), '139')
+                    GROUP BY region_entity, year
+                    ORDER BY year, {col_alias} DESC
+                """
+                else:
+                    sql = f"""
                     SELECT
                         region_entity,
                         ROUND((SUM({amt_col}) / 1000000.0)::numeric, {rounding}) AS {col_alias}
@@ -10941,6 +10965,22 @@ Return a JSON object with:
                       AND NOT starts_with(COALESCE(TRIM(gl_account), 'x'), '139')
                     GROUP BY year, month
                     ORDER BY year, month
+                """
+            elif _is_multi_year_gb:
+                # Single entity + multi-year (e.g. "feb 2025 and feb 2026")
+                # → one row per year so each year value is distinct in the result
+                sql = f"""
+                    SELECT
+                        '{entity_label}' AS region_entity,
+                        year,
+                        ROUND((SUM({amt_col}) / 1000000.0)::numeric, {rounding}) AS {col_alias}
+                    FROM cube_fact_data
+                    WHERE {raw_where}
+                      AND cost_category = 'Revenue Summary'
+                      AND COALESCE(TRIM(order_reason), 'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2')
+                      AND NOT starts_with(COALESCE(TRIM(gl_account), 'x'), '139')
+                    GROUP BY year
+                    ORDER BY year
                 """
             else:
                 # Single entity or no entity — scalar aggregate for one period
