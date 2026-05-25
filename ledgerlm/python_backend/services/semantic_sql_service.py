@@ -7703,16 +7703,39 @@ Return a JSON object with:
 
             # Auto-add month to group_by when multiple months are in the filter
             # (e.g. "jan to feb" → month IN [1,2]) so each month gets its own row.
+            # Exception: when the months form a complete single quarter AND there are
+            # multiple years (e.g. "Q1 2025 vs Q1 2026"), suppress month so the SQL
+            # GROUPs BY entity+year only → one quarterly total per year, not 3 month rows.
+            _QUARTER_MONTH_SETS = (
+                frozenset([1, 2, 3]), frozenset([4, 5, 6]),
+                frozenset([7, 8, 9]), frozenset([10, 11, 12]),
+            )
             _multi_month_f = next(
                 (f for f in filters if f.get('column') == 'month'), None)
             if (_multi_month_f
                     and isinstance(_multi_month_f.get('value'), list)
                     and len(_multi_month_f['value']) > 1
                     and 'month' not in group_cols):
-                group_cols = ['month'] + group_cols
-                logger.info(
-                    f"Auto-added month to group_by for multi-month range: "
-                    f"months={_multi_month_f['value']}")
+                _month_vals = _multi_month_f['value']
+                _year_f = next(
+                    (f for f in filters if f.get('column') == 'year'), None)
+                _is_multi_year = (
+                    _year_f is not None
+                    and isinstance(_year_f.get('value'), list)
+                    and len(_year_f['value']) > 1
+                )
+                _is_single_quarter = frozenset(_month_vals) in _QUARTER_MONTH_SETS
+                if _is_multi_year and _is_single_quarter:
+                    # Quarter cross-year comparison: do NOT add month to GROUP BY.
+                    # SQL will GROUP BY entity+year → one total per year (Q1 2025 vs Q1 2026).
+                    logger.info(
+                        f"Quarter cross-year comparison: suppressing month in GROUP BY "
+                        f"(months={_month_vals} = one quarter, years={_year_f.get('value')})")
+                else:
+                    group_cols = ['month'] + group_cols
+                    logger.info(
+                        f"Auto-added month to group_by for multi-month range: "
+                        f"months={_month_vals}")
 
             select_cols = ", ".join(group_cols)
             group_by_clause = ", ".join(group_cols)

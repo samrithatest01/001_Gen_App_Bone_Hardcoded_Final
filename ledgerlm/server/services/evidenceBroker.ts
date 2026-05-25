@@ -767,19 +767,31 @@ export class EvidenceBroker {
       ]);
       const dimCols = columns.filter((c) => PIVOT_DIM_ALLOWLIST.has(c));
 
-      // Get distinct months sorted (scan across ALL evidence rows including comparison)
-      const monthSet = new Set<number>();
+      // Get distinct (month, year) periods sorted by year then month.
+      // Using a compound key "YYYY_MM" so same-month rows from different years
+      // (e.g. Jan 2025 and Jan 2026) are treated as separate columns, not merged.
+      const periodSet = new Set<string>();
       allRows.forEach((r) => {
-        if (r["month"] !== undefined) monthSet.add(Number(r["month"]));
+        if (r["month"] !== undefined) {
+          const m = Number(r["month"]);
+          const y = r["year"] ?? fallbackYear;
+          periodSet.add(`${y}_${String(m).padStart(2, "0")}`);
+        }
       });
-      const sortedMonths = Array.from(monthSet).sort((a, b) => a - b);
+      // sortedPeriods: [{m, y}] ordered by year then month (lexicographic sort of "YYYY_MM")
+      const sortedPeriods = Array.from(periodSet)
+        .sort()
+        .map((k) => {
+          const us = k.indexOf("_");
+          return { m: parseInt(k.slice(us + 1), 10), y: k.slice(0, us) as string | number };
+        });
 
-      // Build pivot: dimKey → { dims, byMonth: month → { valCol → number } }
+      // Build pivot: dimKey → { dims, byPeriod: "YYYY_MM" → { valCol → number } }
       const pivotMap = new Map<
         string,
         {
           dims: Record<string, string>;
-          byMonth: Map<number, Record<string, number>>;
+          byPeriod: Map<string, Record<string, number>>;
         }
       >();
       allRows.forEach((row) => {
@@ -789,28 +801,30 @@ export class EvidenceBroker {
             dims: Object.fromEntries(
               dimCols.map((c) => [c, String(row[c] ?? "-")]),
             ),
-            byMonth: new Map(),
+            byPeriod: new Map(),
           });
         }
         const entry = pivotMap.get(key)!;
         const m = Number(row["month"]);
-        if (!entry.byMonth.has(m)) {
-          entry.byMonth.set(
-            m,
+        const y = row["year"] ?? fallbackYear;
+        const periodKey = `${y}_${String(m).padStart(2, "0")}`;
+        if (!entry.byPeriod.has(periodKey)) {
+          entry.byPeriod.set(
+            periodKey,
             Object.fromEntries(valueColumns.map((c) => [c, 0])),
           );
         }
-        const mv = entry.byMonth.get(m)!;
+        const pv = entry.byPeriod.get(periodKey)!;
         valueColumns.forEach((c) => {
           const v =
             typeof row[c] === "number"
               ? row[c]
               : parseFloat(String(row[c])) || 0;
-          mv[c] += v;
+          pv[c] += v;
         });
       });
 
-      const multiMonth = sortedMonths.length > 1;
+      const multiMonth = sortedPeriods.length > 1;
       const multipleValCols = valueColumns.length > 1;
 
       // Accumulate tables for ALL value columns — previously a `return` inside the loop
@@ -834,27 +848,26 @@ export class EvidenceBroker {
       const isSingleEntityPivot = nonTotalPivotEntries.length <= 1;
 
       for (const valCol of valueColumns) {
-        // Column totals per month (for Share of Total)
+        // Column totals per period (for Share of Total / grand total row)
         const isPercentCol = this.isPercentageColumn(valCol);
-        const monthTotals: Record<number, number> = Object.fromEntries(
-          sortedMonths.map((m) => [m, 0]),
+        const periodTotals: Record<string, number> = Object.fromEntries(
+          sortedPeriods.map(({ m, y }) => [`${y}_${String(m).padStart(2, "0")}`, 0]),
         );
-        nonTotalPivotEntries.forEach(([, { byMonth }]) => {
-          sortedMonths.forEach((m) => {
-            monthTotals[m] += Math.abs(byMonth.get(m)?.[valCol] ?? 0);
+        nonTotalPivotEntries.forEach(([, { byPeriod }]) => {
+          sortedPeriods.forEach(({ m, y }) => {
+            const pk = `${y}_${String(m).padStart(2, "0")}`;
+            periodTotals[pk] += Math.abs(byPeriod.get(pk)?.[valCol] ?? 0);
           });
         });
         const ytdTotal = isPercentCol
           ? 0
-          : sortedMonths.reduce((s, m) => s + monthTotals[m], 0);
+          : Object.values(periodTotals).reduce((s, v) => s + v, 0);
 
-        // Header row: dim cols | Jan 2025 | Feb 2025 | [YTD] | Share of Total (%)
-        const monthHeaders = sortedMonths.map((m) => {
-          const y =
-            rows.find((r) => Number(r["month"]) === m)?.[`year`] ??
-            fallbackYear;
-          return `${MONTH_NAMES_FULL[m] || `Month ${m}`}${y ? ` ${y}` : ""}`;
-        });
+        // Header row: "January 2025" | "January 2026" — year always included so
+        // same-month different-year columns are clearly distinguishable.
+        const monthHeaders = sortedPeriods.map(
+          ({ m, y }) => `${MONTH_NAMES_FULL[m] || `Month ${m}`}${y ? ` ${y}` : ""}`,
+        );
         const ytdLabel = null;
 
         const shareCol: string[] = [];
@@ -872,22 +885,24 @@ export class EvidenceBroker {
         table += "| " + headerCols.join(" | ") + " |\n";
         table += "| " + headerCols.map(() => "---").join(" | ") + " |\n";
 
-        // Total row accumulators
-        const colMonthTotals: Record<number, number> = Object.fromEntries(
-          sortedMonths.map((m) => [m, 0]),
+        // Total row accumulators (keyed by period string)
+        const colPeriodTotals: Record<string, number> = Object.fromEntries(
+          sortedPeriods.map(({ m, y }) => [`${y}_${String(m).padStart(2, "0")}`, 0]),
         );
 
-        nonTotalPivotEntries.forEach(([, { dims, byMonth }]) => {
+        nonTotalPivotEntries.forEach(([, { dims, byPeriod }]) => {
           const dimVals = dimCols.map((c) => dims[c]);
-          const monthVals = sortedMonths.map((m) => {
-            const v = byMonth.get(m)?.[valCol] ?? 0;
-            colMonthTotals[m] += v;
+          const monthVals = sortedPeriods.map(({ m, y }) => {
+            const pk = `${y}_${String(m).padStart(2, "0")}`;
+            const v = byPeriod.get(pk)?.[valCol] ?? 0;
+            colPeriodTotals[pk] += v;
             return this.formatValue(v, valCol, currency, userQuery, !rawUSD);
           });
           const ytdVal = ytdLabel
             ? this.formatValue(
-                sortedMonths.reduce(
-                  (s, m) => s + (byMonth.get(m)?.[valCol] ?? 0),
+                sortedPeriods.reduce(
+                  (s, { m, y }) =>
+                    s + (byPeriod.get(`${y}_${String(m).padStart(2, "0")}`)?.[valCol] ?? 0),
                   0,
                 ),
                 valCol,
@@ -896,10 +911,6 @@ export class EvidenceBroker {
                 !rawUSD,
               )
             : null;
-          const rowYtd = sortedMonths.reduce(
-            (s, m) => s + Math.abs(byMonth.get(m)?.[valCol] ?? 0),
-            0,
-          );
           const share: string[] = [];
 
           table +=
@@ -915,9 +926,9 @@ export class EvidenceBroker {
 
         // TOTAL row (skip for percentage columns and single-entity results)
         if (!isPercentCol && !isSingleEntityPivot) {
-          const totalMonthVals = sortedMonths.map((m) =>
+          const totalMonthVals = sortedPeriods.map(({ m, y }) =>
             this.formatValue(
-              colMonthTotals[m],
+              colPeriodTotals[`${y}_${String(m).padStart(2, "0")}`],
               valCol,
               currency,
               userQuery,
@@ -926,7 +937,10 @@ export class EvidenceBroker {
           );
           const totalYtd = ytdLabel
             ? this.formatValue(
-                sortedMonths.reduce((s, m) => s + colMonthTotals[m], 0),
+                sortedPeriods.reduce(
+                  (s, { m, y }) => s + colPeriodTotals[`${y}_${String(m).padStart(2, "0")}`],
+                  0,
+                ),
                 valCol,
                 currency,
                 userQuery,
@@ -963,19 +977,20 @@ export class EvidenceBroker {
           const yLbl = rawUSD
             ? "Amount (mUSD)"
             : valCol.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-          const isTrend = sortedMonths.length >= 5;
+          const isTrend = sortedPeriods.length >= 5;
           const entityRows = Array.from(pivotMap.values()).filter(
             ({ dims }) =>
               !Object.values(dims).some((v) => v.toUpperCase() === "TOTAL"),
           );
           if (entityRows.length > 0) {
             if (!isTrend) {
-              // Grouped bar: label = entity, keyed by period label
-              const chartData = entityRows.map(({ dims, byMonth }) => {
+              // Grouped bar: label = entity, one bar per period
+              const chartData = entityRows.map(({ dims, byPeriod }) => {
                 const lbl = dimCols.map((c) => dims[c]).join(" / ") || "-";
                 const row: Record<string, string | number> = { label: lbl };
-                sortedMonths.forEach((m, mi) => {
-                  const raw = byMonth.get(m)?.[valCol] ?? 0;
+                sortedPeriods.forEach(({ m, y }, mi) => {
+                  const pk = `${y}_${String(m).padStart(2, "0")}`;
+                  const raw = byPeriod.get(pk)?.[valCol] ?? 0;
                   row[monthHeaders[mi]] =
                     sf > 1 ? parseFloat((raw / sf).toFixed(2)) : raw;
                 });
@@ -1002,13 +1017,14 @@ export class EvidenceBroker {
               const allEnts = entityRows.map(
                 ({ dims }) => dimCols.map((c) => dims[c]).join(" / ") || "-",
               );
-              const chartData = sortedMonths.map((m, mi) => {
+              const chartData = sortedPeriods.map(({ m, y }, mi) => {
                 const row: Record<string, string | number> = {
                   label: monthHeaders[mi],
                 };
-                entityRows.forEach(({ dims, byMonth }) => {
+                entityRows.forEach(({ dims, byPeriod }) => {
                   const ent = dimCols.map((c) => dims[c]).join(" / ") || "-";
-                  const raw = byMonth.get(m)?.[valCol] ?? 0;
+                  const pk = `${y}_${String(m).padStart(2, "0")}`;
+                  const raw = byPeriod.get(pk)?.[valCol] ?? 0;
                   row[ent] = sf > 1 ? parseFloat((raw / sf).toFixed(2)) : raw;
                 });
                 return row;
