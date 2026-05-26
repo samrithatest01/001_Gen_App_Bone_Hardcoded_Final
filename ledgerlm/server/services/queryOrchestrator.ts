@@ -621,10 +621,10 @@ export class QueryOrchestrator {
       if (!primaryResult.success || !primaryResult.results) {
         if (primaryResult.status === 404) {
           console.log(`ℹ️ Semantic SQL: No data found for cube ${cubeName} - skipping`);
-          return { source: `semantic_sql_${cubeId}`, success: true, evidence: [] };
+          return { source: `semantic_sql_${cubeId}`, success: true, evidence: [], queryContext: structuredQuery };
         }
         console.log(`⚠️ Semantic SQL: No results for ${cubeName}`);
-        return { source: `semantic_sql_${cubeId}`, success: true, evidence: [] };
+        return { source: `semantic_sql_${cubeId}`, success: true, evidence: [], queryContext: structuredQuery };
       }
 
       console.log(`✅ Semantic SQL returned ${primaryResult.row_count} rows from ${cubeName}`);

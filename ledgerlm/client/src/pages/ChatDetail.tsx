@@ -308,8 +308,9 @@ function generateFollowUpsFromContext(
       }),
     });
 
-    const withComparison = (months: number[], newYear?: number): Record<string, any> => ({
+    const withComparison = (months: number[], label: string, newYear?: number): Record<string, any> => ({
       ...queryContext,
+      original_query: label,
       filters: filters.map((f) => {
         if (f.column?.toLowerCase() === "month") return { ...f, value: months, operator: "IN" };
         if (f.column?.toLowerCase() === "year" && newYear) return { ...f, value: newYear };
@@ -328,16 +329,28 @@ function generateFollowUpsFromContext(
     }
 
     if (month && prevMonthNum && year) {
+      const compLabel = `Compare ${prevMonthName} vs ${monthName} ${year}`;
       followUps.push({
-        label: `Compare ${prevMonthName} vs ${monthName} ${year}`,
-        context: withComparison([prevMonthNum, month], prevYear),
+        label: compLabel,
+        context: withComparison([prevMonthNum, month], compLabel, prevYear),
       });
     }
 
     if (month && year && year > 2020) {
+      const yoyLabel = `Compare ${monthName} ${year} vs ${monthName} ${year - 1}`;
       followUps.push({
-        label: `How does ${monthName} ${year} compare to ${monthName} ${year - 1}?`,
-        context: withComparison([month], year - 1),
+        label: yoyLabel,
+        context: {
+          ...queryContext,
+          original_query: yoyLabel,
+          filters: filters
+            .filter((f) => f.column?.toLowerCase() !== "year")
+            .concat([{ column: "year", value: [year - 1, year], operator: "IN" }])
+            .map((f) =>
+              f.column?.toLowerCase() === "month" ? { ...f, value: month, operator: "=" } : f
+            ),
+          group_by: groupBy.includes("year") ? groupBy : [...groupBy, "year"],
+        },
       });
     }
 
