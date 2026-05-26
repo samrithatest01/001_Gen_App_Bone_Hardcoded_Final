@@ -57,6 +57,34 @@ import { exportChatToPDF, exportChatToWord } from "@/lib/chatExport";
 import { preprocessMarkdown } from "@/lib/markdownPreprocessor";
 import html2canvas from 'html2canvas';
 
+function InsightsSection({ keyFindingsText, keyObservationsText, mdComponents }: {
+  keyFindingsText: string;
+  keyObservationsText: string;
+  mdComponents: any;
+}) {
+  const [open, setOpen] = useState(false);
+  const hasContent = keyFindingsText.length > 0 || keyObservationsText.length > 0;
+  if (!hasContent) return null;
+  return (
+    <div className="mt-4">
+      <button
+        onClick={() => setOpen(o => !o)}
+        className="flex items-center gap-1.5 text-sm font-medium text-primary hover:text-primary/80 transition-colors"
+      >
+        <Sparkles className="w-4 h-4" />
+        {open ? "Hide Insights ▲" : "Show Insights ▼"}
+      </button>
+      {open && (
+        <div className="mt-3 rounded-lg border border-border/60 bg-muted/30 px-4 py-3">
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+            {[keyFindingsText, keyObservationsText].filter(Boolean).join("\n\n")}
+          </ReactMarkdown>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function getHastText(node: any): string {
   if (!node) return "";
   if (node.type === "text") return node.value || "";
@@ -1234,14 +1262,24 @@ export default function ChatDetail() {
                                     }
                                     // ── End table injection logic ──────────────────────────
 
+                                    // Split beforeContent into summary (before ### Key Findings) and key findings
+                                    const kfMarker = /^###\s*Key Findings/im;
+                                    const kfMatch = kfMarker.exec(splitFound ? beforeContent : preprocessedContent);
+                                    const fullText = splitFound ? beforeContent : preprocessedContent;
+                                    const summaryOnly = kfMatch ? fullText.substring(0, kfMatch.index).trimEnd() : fullText;
+                                    const keyFindingsText = kfMatch ? fullText.substring(kfMatch.index).trimStart() : "";
+
+                                    // Key Observations live in afterContent
+                                    const hasInsights = keyFindingsText.length > 0 || (splitFound && !!afterContent);
+
                                     return (
                                       <>
-                                        {/* Part 1 — Summary + Key Findings (before tables) */}
+                                        {/* Summary only — always visible */}
                                         <ReactMarkdown
                                           remarkPlugins={[remarkGfm]}
                                           components={mdComponents}
                                         >
-                                          {splitFound ? beforeContent : preprocessedContent}
+                                          {summaryOnly}
                                         </ReactMarkdown>
 
                                         {/* All extracted tables — one per placeholder found */}
@@ -1255,17 +1293,7 @@ export default function ChatDetail() {
                                           </div>
                                         ))}
 
-                                        {/* Part 2 — Key Observations (after all tables) */}
-                                        {splitFound && afterContent && (
-                                          <ReactMarkdown
-                                            remarkPlugins={[remarkGfm]}
-                                            components={mdComponents}
-                                          >
-                                            {afterContent}
-                                          </ReactMarkdown>
-                                        )}
-
-                                        {/* Charts */}
+                                        {/* Charts — always visible */}
                                         {charts.length > 0 && (
                                           <div className="mt-4" data-pdf-charts={String(message.id)}>
                                             {charts.map((chart, chartIndex) => (
@@ -1276,6 +1304,13 @@ export default function ChatDetail() {
                                             ))}
                                           </div>
                                         )}
+
+                                        {/* Insights toggle — Key Findings + Key Observations hidden by default */}
+                                        <InsightsSection
+                                          keyFindingsText={keyFindingsText}
+                                          keyObservationsText={splitFound && afterContent ? afterContent : ""}
+                                          mdComponents={mdComponents}
+                                        />
 
                                         {parsed.citations.length > 0 && (
                                           <div className="mt-4 pt-3 border-t border-border/50">
