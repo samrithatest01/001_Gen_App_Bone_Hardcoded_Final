@@ -1052,6 +1052,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         chatId: req.params.chatId,
       });
 
+      // Optional pre-parsed query context forwarded from frontend (skips LLM intent re-parse)
+      const incomingQueryContext: Record<string, any> | undefined = req.body.queryContext ?? undefined;
+
       // Save user message immediately
       const userMessage = await storage.createMessage(data);
 
@@ -1108,6 +1111,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             chatId: req.params.chatId,
             userId,
             db: storage.db,
+            queryContext: incomingQueryContext,
           });
 
           const rankedEvidence = evidenceBroker.rankEvidence(
@@ -1213,6 +1217,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (citations.length > 0) msgMeta.citations = citations;
           if (context.tableData) msgMeta.tableData = context.tableData;
           if (context.tableSections) msgMeta.tableSections = context.tableSections;
+          if (orchestratorResult.queryContext) msgMeta.queryContext = orchestratorResult.queryContext;
           const assistantMessage = await storage.createMessage({
             chatId: req.params.chatId,
             content: fullResponse,

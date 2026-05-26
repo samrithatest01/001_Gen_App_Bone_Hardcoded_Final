@@ -602,6 +602,7 @@ class IntentRequest(BaseModel):
     cube_id: str
     domain: Optional[str] = None  # Domain name for multi-tenant routing
     ai_config: Optional[Dict[str, Any]] = None  # Domain AI provider config (Azure OpenAI or None for Ollama)
+    query_context: Optional[Dict[str, Any]] = None  # Pre-parsed intent — skips LLM parsing when provided
 
 
 class IntentResponse(BaseModel):
@@ -653,6 +654,17 @@ async def get_query_intent(request: IntentRequest):
         if row_count == 0:
             raise HTTPException(status_code=404, detail=f"No fact data found for cube {request.cube_id}")
         
+        # If caller provides pre-parsed context, skip LLM intent parsing entirely
+        if request.query_context:
+            logger.info(f"Skipping LLM intent parsing — using provided query_context: metrics={request.query_context.get('metrics')}")
+            intent = dict(request.query_context)
+            intent['original_query'] = request.query
+            return IntentResponse(
+                success=True,
+                structured_query=intent,
+                view_type=intent.get('view')
+            )
+
         result = semantic_sql_service.parse_query_intent(
             request.query,
             request.cube_id,

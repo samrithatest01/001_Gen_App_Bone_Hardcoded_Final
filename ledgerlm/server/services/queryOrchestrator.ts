@@ -69,6 +69,7 @@ export interface OrchestratorResult {
   latencyMs: number;
   queryType?: QueryType;
   enhancedQuery?: string;
+  queryContext?: Record<string, any>;
 }
 
 interface SourceQueryResult {
@@ -76,6 +77,7 @@ interface SourceQueryResult {
   success: boolean;
   evidence: Evidence[];
   error?: string;
+  queryContext?: Record<string, any>;
 }
 
 export class QueryOrchestrator {
@@ -84,9 +86,10 @@ export class QueryOrchestrator {
     chatId: string;
     userId: string;
     db: any;
+    queryContext?: Record<string, any>;
   }): Promise<OrchestratorResult> {
     const startTime = Date.now();
-    const { query, chatId, userId, db } = params;
+    const { query, chatId, userId, db, queryContext } = params;
 
     // Enhance query for better RAG matching
     const enhancement = queryEnhancer.enhance(query);
@@ -133,13 +136,14 @@ export class QueryOrchestrator {
     if (enabledSources.semanticSqlCubes && enabledSources.semanticSqlCubes.length > 0) {
       for (const cube of enabledSources.semanticSqlCubes) {
         sourcesUsed.push(`semantic_sql_${cube.cubeId}`);
-        sourcePromises.push(this.querySemanticSQL(query, cube.cubeId, cube.cubeName, cube.domain, enabledSources.domainAiConfig));
+        sourcePromises.push(this.querySemanticSQL(query, cube.cubeId, cube.cubeName, cube.domain, enabledSources.domainAiConfig, queryContext));
       }
     }
 
     const results = await Promise.allSettled(sourcePromises);
 
     const allEvidence: Evidence[] = [];
+    let capturedQueryContext: Record<string, any> | undefined;
 
     results.forEach((result, index) => {
       if (result.status === 'fulfilled') {
@@ -147,6 +151,10 @@ export class QueryOrchestrator {
         if (sourceResult.success) {
           sourcesSucceeded.push(sourceResult.source);
           allEvidence.push(...sourceResult.evidence);
+          // Capture queryContext from the first successful semantic SQL source
+          if (!capturedQueryContext && sourceResult.queryContext) {
+            capturedQueryContext = sourceResult.queryContext;
+          }
         } else {
           sourcesFailed.push(sourceResult.source);
           console.error(`Source ${sourceResult.source} failed:`, sourceResult.error);
@@ -168,6 +176,7 @@ export class QueryOrchestrator {
       latencyMs,
       queryType: enhancement.queryType,
       enhancedQuery: enhancement.enhancedQuery,
+      queryContext: capturedQueryContext,
     };
   }
 
@@ -543,12 +552,17 @@ export class QueryOrchestrator {
     cubeId: string,
     cubeName: string,
     domain: string,
-    domainAiConfig: Record<string, string> | null = null
+    domainAiConfig: Record<string, string> | null = null,
+    queryContext?: Record<string, any>
   ): Promise<SourceQueryResult> {
     const PYTHON_BACKEND_URL = process.env.PYTHON_BACKEND_URL || 'http://localhost:8000';
     
     try {
-      console.log(`🔍 Semantic SQL query for cube ${cubeName} (${cubeId}) domain ${domain}: "${query}"`);
+      if (queryContext) {
+        console.log(`⚡ Semantic SQL: using pre-parsed queryContext for cube ${cubeName} — skipping LLM intent parse`);
+      } else {
+        console.log(`🔍 Semantic SQL query for cube ${cubeName} (${cubeId}) domain ${domain}: "${query}"`);
+      }
       
       const intentBody: Record<string, any> = {
         query: query,
@@ -559,6 +573,10 @@ export class QueryOrchestrator {
       if (domainAiConfig) {
         intentBody.ai_config = domainAiConfig;
         console.log(`[AI Router] Semantic SQL intent will use Azure OpenAI for domain ${domain}`);
+      }
+
+      if (queryContext) {
+        intentBody.query_context = queryContext;
       }
 
       const intentResponse = await fetch(`${PYTHON_BACKEND_URL}/api/v2/semantic-sql/intent`, {
@@ -678,6 +696,7 @@ export class QueryOrchestrator {
         source: `semantic_sql_${cubeId}`,
         success: true,
         evidence,
+        queryContext: structuredQuery,
       };
     } catch (error: any) {
       console.error(`Semantic SQL error for cube ${cubeName}:`, error);

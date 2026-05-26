@@ -274,6 +274,106 @@ function generateContextualFollowUps(
   }
 }
 
+// Generate precise follow-up questions from a parsed queryContext (structured_query from Python).
+// Each item carries a modifiedContext so the follow-up can skip LLM re-parsing on the backend.
+function generateFollowUpsFromContext(
+  queryContext: Record<string, any>,
+): Array<{ label: string; context: Record<string, any> }> {
+  try {
+    const metrics: string[] = queryContext.metrics || [];
+    const filters: Array<{ column: string; value: any; operator?: string }> = queryContext.filters || [];
+    const groupBy: string[] = queryContext.group_by || [];
+
+    const yearFilter = filters.find((f) => f.column?.toLowerCase() === "year");
+    const monthFilter = filters.find((f) => f.column?.toLowerCase() === "month");
+    const year: number | undefined = yearFilter ? Number(yearFilter.value) : undefined;
+    const month: number | undefined =
+      monthFilter && !Array.isArray(monthFilter.value) ? Number(monthFilter.value) : undefined;
+
+    const monthNames = ["", "January", "February", "March", "April", "May", "June",
+      "July", "August", "September", "October", "November", "December"];
+    const monthName = month ? (monthNames[month] ?? "") : "";
+    const nextMonthNum = month ? (month % 12) + 1 : undefined;
+    const nextMonthName = nextMonthNum ? monthNames[nextMonthNum] : "";
+    const prevMonthNum = month ? (month === 1 ? 12 : month - 1) : undefined;
+    const prevMonthName = prevMonthNum ? monthNames[prevMonthNum] : "";
+    const prevYear = month === 1 && year ? year - 1 : year;
+
+    const withMonth = (newMonth: number, newYear?: number): Record<string, any> => ({
+      ...queryContext,
+      filters: filters.map((f) => {
+        if (f.column?.toLowerCase() === "month") return { ...f, value: newMonth, operator: "=" };
+        if (f.column?.toLowerCase() === "year" && newYear) return { ...f, value: newYear };
+        return f;
+      }),
+    });
+
+    const withComparison = (months: number[], newYear?: number): Record<string, any> => ({
+      ...queryContext,
+      filters: filters.map((f) => {
+        if (f.column?.toLowerCase() === "month") return { ...f, value: months, operator: "IN" };
+        if (f.column?.toLowerCase() === "year" && newYear) return { ...f, value: newYear };
+        return f;
+      }),
+      group_by: groupBy.includes("month") ? groupBy : [...groupBy, "month"],
+    });
+
+    const followUps: Array<{ label: string; context: Record<string, any> }> = [];
+
+    if (nextMonthNum && year) {
+      followUps.push({
+        label: `Show the same data for ${nextMonthName} ${year}`,
+        context: withMonth(nextMonthNum),
+      });
+    }
+
+    if (month && prevMonthNum && year) {
+      followUps.push({
+        label: `Compare ${prevMonthName} vs ${monthName} ${year}`,
+        context: withComparison([prevMonthNum, month], prevYear),
+      });
+    }
+
+    if (month && year && year > 2020) {
+      followUps.push({
+        label: `How does ${monthName} ${year} compare to ${monthName} ${year - 1}?`,
+        context: withComparison([month], year - 1),
+      });
+    }
+
+    if (
+      !groupBy.includes("sub_cost_category") &&
+      metrics.some((m) => ["resource_cost", "gross_margin", "ebit"].includes(m.toLowerCase()))
+    ) {
+      followUps.push({
+        label: `Show cost breakdown by sub-category for ${monthName || "this period"}`,
+        context: {
+          ...queryContext,
+          group_by: [...groupBy.filter((g) => g !== "region_entity"), "sub_cost_category"],
+        },
+      });
+    }
+
+    if (month && year) {
+      const ytdFilters = filters
+        .filter((f) => f.column?.toLowerCase() !== "month")
+        .concat([{ column: "month", value: Array.from({ length: month }, (_, i) => i + 1), operator: "IN" }]);
+      followUps.push({
+        label: `Show YTD totals for ${year} (Jan–${monthName})`,
+        context: {
+          ...queryContext,
+          filters: ytdFilters,
+          group_by: groupBy.includes("month") ? groupBy : [...groupBy, "month"],
+        },
+      });
+    }
+
+    return followUps.slice(0, 4);
+  } catch {
+    return [];
+  }
+}
+
 interface ProcessingStatus {
   status: string;
   total_chunks?: number;
@@ -416,7 +516,7 @@ export default function ChatDetail() {
   };
 
   // Streaming message function - sends message and streams AI response
-  const sendStreamingMessage = async (content: string) => {
+  const sendStreamingMessage = async (content: string, queryContext?: Record<string, any>) => {
     if (!currentUser || !id) return;
     
     setIsStreaming(true);
@@ -450,7 +550,7 @@ export default function ChatDetail() {
           "Content-Type": "application/json",
           "x-user-id": currentUser.id,
         },
-        body: JSON.stringify({ content, role: "user" }),
+        body: JSON.stringify({ content, role: "user", ...(queryContext ? { queryContext } : {}) }),
         signal: controller.signal,
       });
       
@@ -670,11 +770,11 @@ export default function ChatDetail() {
     sendStreamingMessage(messageContent);
   };
 
-  const handleSuggestedQuestion = (question: string) => {
+  const handleSuggestedQuestion = (question: string, queryContext?: Record<string, any>) => {
     // Block if streaming or documents still processing
     if (isStreaming || hasProcessingDocuments) return;
     setInput(""); // Clear input for consistency
-    sendStreamingMessage(question);
+    sendStreamingMessage(question, queryContext);
   };
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1373,25 +1473,45 @@ export default function ChatDetail() {
                       {message.role === "assistant" &&
                         index === messages.length - 1 &&
                         showSuggestedQuestions &&
-                        !isStreaming && (
-                          <div className="flex gap-2 mt-6 ml-11 flex-wrap">
-                            {generateContextualFollowUps(messages).map(
-                              (question, qIndex) => (
-                                <Badge
-                                  key={qIndex}
-                                  variant="outline"
-                                  className="cursor-pointer hover-elevate px-3 py-1.5"
-                                  onClick={() =>
-                                    handleSuggestedQuestion(question)
-                                  }
-                                  data-testid={`badge-suggested-followup-${qIndex}`}
-                                >
-                                  {question}
-                                </Badge>
-                              ),
-                            )}
-                          </div>
-                        )}
+                        !isStreaming && (() => {
+                          const qCtx = (message.metadata as any)?.queryContext as Record<string, any> | undefined;
+                          const contextFollowUps = qCtx ? generateFollowUpsFromContext(qCtx) : [];
+                          if (contextFollowUps.length > 0) {
+                            return (
+                              <div className="flex gap-2 mt-6 ml-11 flex-wrap">
+                                {contextFollowUps.map((item, qIndex) => (
+                                  <Badge
+                                    key={qIndex}
+                                    variant="outline"
+                                    className="cursor-pointer hover-elevate px-3 py-1.5"
+                                    onClick={() => handleSuggestedQuestion(item.label, item.context)}
+                                    data-testid={`badge-suggested-followup-${qIndex}`}
+                                  >
+                                    {item.label}
+                                  </Badge>
+                                ))}
+                              </div>
+                            );
+                          }
+                          // Fallback to text-based follow-ups when no queryContext
+                          return (
+                            <div className="flex gap-2 mt-6 ml-11 flex-wrap">
+                              {generateContextualFollowUps(messages).map(
+                                (question, qIndex) => (
+                                  <Badge
+                                    key={qIndex}
+                                    variant="outline"
+                                    className="cursor-pointer hover-elevate px-3 py-1.5"
+                                    onClick={() => handleSuggestedQuestion(question)}
+                                    data-testid={`badge-suggested-followup-${qIndex}`}
+                                  >
+                                    {question}
+                                  </Badge>
+                                ),
+                              )}
+                            </div>
+                          );
+                        })()}
                     </div>
                   ))}
                   {/* Streaming AI response - shows text as it's generated */}
