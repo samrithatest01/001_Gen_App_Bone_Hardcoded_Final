@@ -5,6 +5,7 @@ import pkg from "pg";
 const { Pool } = pkg;
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
+import { logger } from "./logger";
 import { seedDatabase } from "./seed";
 import { startPythonBackend } from "./python-backend";
 import { scheduler } from "./services/scheduler";
@@ -48,27 +49,27 @@ app.use(express.urlencoded({ extended: false }));
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
-
-  const originalResJson = res.json;
-  res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
-    return originalResJson.apply(res, [bodyJson, ...args]);
-  };
 
   res.on("finish", () => {
-    const duration = Date.now() - start;
+    const duration_ms = Date.now() - start;
     if (path.startsWith("/api")) {
-      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
-      }
+      const ip =
+        (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
+        req.socket?.remoteAddress ||
+        "unknown";
 
-      if (logLine.length > 80) {
-        logLine = logLine.slice(0, 79) + "…";
-      }
+      logger.info({
+        method: req.method,
+        path,
+        status: res.statusCode,
+        duration_ms,
+        ip,
+      });
 
-      log(logLine);
+      // Keep dev-friendly text log for terminal readability
+      if (process.env.NODE_ENV === "development") {
+        log(`${req.method} ${path} ${res.statusCode} in ${duration_ms}ms`);
+      }
     }
   });
 

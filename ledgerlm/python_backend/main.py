@@ -9,9 +9,11 @@ Image.MAX_IMAGE_PIXELS = 300000000  # 300 million pixels (default is ~89 million
 
 import os
 import sys
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+import time
 import logging
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pythonjsonlogger.jsonlogger import JsonFormatter
 
 # Add current directory to Python path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,11 +21,33 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import settings
 from api.routes import documents, embeddings, rag, enterprise, semantic_sql, schema_config
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+
+class _LedgerJsonFormatter(JsonFormatter):
+    """Produces flat JSON log lines with consistent field names."""
+    def add_fields(self, log_record, record, message_dict):
+        super().add_fields(log_record, record, message_dict)
+        log_record["service"] = "ledgerlm-python"
+        # Rename stdlib fields to agreed schema
+        log_record["time"]   = log_record.pop("asctime", None)
+        log_record["level"]  = log_record.pop("levelname", record.levelname)
+        log_record["logger"] = log_record.pop("name", record.name)
+        # Remove redundant fields
+        log_record.pop("taskName", None)
+
+
+def _setup_logging() -> None:
+    handler = logging.StreamHandler()
+    handler.setFormatter(_LedgerJsonFormatter(
+        fmt="%(asctime)s %(levelname)s %(name)s %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S",
+        rename_fields={},   # handled in add_fields above
+    ))
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.handlers = [handler]
+
+
+_setup_logging()
 logger = logging.getLogger(__name__)
 
 # Create FastAPI app
@@ -41,6 +65,30 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def access_log_middleware(request: Request, call_next):
+    """Emit one structured JSON line per HTTP request — mirrors Node.js access log format."""
+    start = time.monotonic()
+    response = await call_next(request)
+    duration_ms = round((time.monotonic() - start) * 1000)
+    ip = (
+        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or (request.client.host if request.client else "unknown")
+    )
+    logger.info(
+        "http_request",
+        extra={
+            "method": request.method,
+            "path": request.url.path,
+            "status": response.status_code,
+            "duration_ms": duration_ms,
+            "ip": ip,
+        },
+    )
+    return response
+
 
 # Include routers
 app.include_router(documents.router, prefix="/api/v2/documents", tags=["documents"])
