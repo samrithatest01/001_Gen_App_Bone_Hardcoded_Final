@@ -4965,11 +4965,11 @@ IMPORTANT: Set use_calculation even if the user has typos in their query!
 Example: "outsorcign capacty end" → use_calculation: "Outsourcing Capacity End"
 
 9. For CUSTOMER / BILL-TO-PARTY queries (top customers, revenue by customer, customer revenue, customer name):
-   - Add filter: {"column": "cost_category", "operator": "=", "value": "Revenue Summary"}
+   - Add filter: {{"column": "cost_category", "operator": "=", "value": "Revenue Summary"}}
    - Apply standard P&L exclusions: order_reason NOT IN (YEH,YEI,YEJ,YEK,YN2), GL NOT LIKE 139%
    - Group by "bill_to_party" column
    - For "top N customers": add limit=N, order by revenue DESC
-   - For specific customer name: add {"column": "bill_to_party", "operator": "ILIKE", "value": "%name%"}
+   - For specific customer name: add {{"column": "bill_to_party", "operator": "ILIKE", "value": "%name%"}}
    - The column is named bill_to_party in the database (maps from BillToPartyLegalEntityFullName in Excel)
    - Examples: "top 5 customers", "revenue for Robert Bosch GmbH", "customer revenue breakdown BGSW"
 
