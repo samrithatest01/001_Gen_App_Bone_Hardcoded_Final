@@ -11,6 +11,24 @@
 
 export const BOSCH_BUSINESS_TERMS = [
   {
+    termName: "Customer Revenue",
+    termAliases: ["bill to party revenue", "billtoparty revenue", "revenue by customer", "customer wise revenue", "top customers"],
+    definition: "Revenue attributed to a specific customer (BillToPartyLegalEntityFullName). Applies same P&L exclusions as GB P&L Revenue: order_reason NOT IN (YEH,YEI,YEJ,YEK,YN2) and GL accounts NOT LIKE '139%'. Grouped by bill_to_party column.",
+    sqlFilter: "cost_category = 'Revenue Summary' AND COALESCE(TRIM(order_reason),'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2') AND NOT starts_with(COALESCE(TRIM(gl_account),'x'),'139') AND bill_to_party IS NOT NULL",
+    requiredColumns: ["Cost Category", "BillToPartyLegalEntityFullName", "Amount in USD", "Year", "Month"],
+    category: "revenue",
+    priority: 9
+  },
+  {
+    termName: "Top N Customers",
+    termAliases: ["top customers by revenue", "highest revenue customers", "top 5 customers", "top 10 customers", "best customers"],
+    definition: "Ranks all customers by P&L revenue descending for a period. Uses LIMIT N. Applies same P&L exclusions. Use bill_to_party column grouped and ordered by SUM(amount_usd) DESC.",
+    sqlFilter: "cost_category = 'Revenue Summary' AND bill_to_party IS NOT NULL",
+    requiredColumns: ["BillToPartyLegalEntityFullName", "Amount in USD"],
+    category: "revenue",
+    priority: 8
+  },
+  {
     termName: "YTD Revenue",
     termAliases: ["revenue YTD", "year to date revenue", "YTD Rev"],
     definition: "Year-to-date revenue - cumulative revenue from start of fiscal year to the reporting month",
@@ -723,6 +741,46 @@ export const BOSCH_FILTER_RULES = [
 ];
 
 export const BOSCH_QUERY_PATTERNS = [
+  {
+    patternName: "Top N Customers by Revenue",
+    patternDescription: "Get top N customers ranked by P&L revenue for a given period, applying standard order_reason and GL account exclusions",
+    triggerPhrases: ["top customers by revenue", "top 5 customers", "top 10 customers", "highest revenue customers", "which customer has most revenue", "customer revenue ranking", "revenue by customer"],
+    sqlTemplate: "SELECT bill_to_party AS customer, ROUND((SUM(amount_usd) / 1000000.0)::numeric, 2) AS pl_revenue FROM cube_fact_data WHERE year = {{year}} AND month <= {{month}} AND cost_category = 'Revenue Summary' AND COALESCE(TRIM(order_reason),'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2') AND NOT starts_with(COALESCE(TRIM(gl_account),'x'), '139') AND bill_to_party IS NOT NULL GROUP BY bill_to_party ORDER BY pl_revenue DESC LIMIT {{top_n}}",
+    templateVariables: { year: "required", month: "required", top_n: "default:10" },
+    exampleQuestion: "Top 5 customers by revenue YTD 2025?",
+    exampleSql: "SELECT bill_to_party AS customer, ROUND((SUM(amount_usd)/1000000.0)::numeric,2) AS pl_revenue FROM cube_fact_data WHERE year=2025 AND month<=6 AND cost_category='Revenue Summary' AND COALESCE(TRIM(order_reason),'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2') AND NOT starts_with(COALESCE(TRIM(gl_account),'x'),'139') AND bill_to_party IS NOT NULL GROUP BY bill_to_party ORDER BY pl_revenue DESC LIMIT 5",
+    category: "revenue"
+  },
+  {
+    patternName: "Specific Customer Revenue",
+    patternDescription: "Get P&L revenue for a named customer across entities and periods",
+    triggerPhrases: ["revenue for customer", "what is revenue for", "customer revenue", "revenue of customer", "how much revenue from"],
+    sqlTemplate: "SELECT bill_to_party AS customer, region_entity, ROUND((SUM(amount_usd) / 1000000.0)::numeric, 2) AS pl_revenue FROM cube_fact_data WHERE year = {{year}} AND month <= {{month}} AND bill_to_party ILIKE '%{{customer_name}}%' AND cost_category = 'Revenue Summary' AND COALESCE(TRIM(order_reason),'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2') AND NOT starts_with(COALESCE(TRIM(gl_account),'x'), '139') GROUP BY bill_to_party, region_entity ORDER BY pl_revenue DESC",
+    templateVariables: { year: "required", month: "required", customer_name: "required" },
+    exampleQuestion: "What is revenue for Robert Bosch GmbH YTD 2025?",
+    exampleSql: "SELECT bill_to_party AS customer, region_entity, ROUND((SUM(amount_usd)/1000000.0)::numeric,2) AS pl_revenue FROM cube_fact_data WHERE year=2025 AND month<=6 AND bill_to_party ILIKE '%Robert Bosch GmbH%' AND cost_category='Revenue Summary' AND COALESCE(TRIM(order_reason),'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2') AND NOT starts_with(COALESCE(TRIM(gl_account),'x'),'139') GROUP BY bill_to_party, region_entity ORDER BY pl_revenue DESC",
+    category: "revenue"
+  },
+  {
+    patternName: "Customer Revenue by Entity",
+    patternDescription: "Get all customer revenue breakdown for a specific entity (BGSW, BGSV etc.)",
+    triggerPhrases: ["revenue by customer for", "customer breakdown for", "which customers for entity", "customer wise revenue", "customer revenue breakdown"],
+    sqlTemplate: "SELECT bill_to_party AS customer, ROUND((SUM(amount_usd) / 1000000.0)::numeric, 2) AS pl_revenue FROM cube_fact_data WHERE year = {{year}} AND month <= {{month}} AND region_entity = '{{entity}}' AND cost_category = 'Revenue Summary' AND COALESCE(TRIM(order_reason),'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2') AND NOT starts_with(COALESCE(TRIM(gl_account),'x'), '139') AND bill_to_party IS NOT NULL GROUP BY bill_to_party ORDER BY pl_revenue DESC",
+    templateVariables: { year: "required", month: "required", entity: "required" },
+    exampleQuestion: "Revenue by customer for BGSW YTD 2025?",
+    exampleSql: "SELECT bill_to_party AS customer, ROUND((SUM(amount_usd)/1000000.0)::numeric,2) AS pl_revenue FROM cube_fact_data WHERE year=2025 AND month<=6 AND region_entity='BGSW' AND cost_category='Revenue Summary' AND COALESCE(TRIM(order_reason),'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2') AND NOT starts_with(COALESCE(TRIM(gl_account),'x'),'139') AND bill_to_party IS NOT NULL GROUP BY bill_to_party ORDER BY pl_revenue DESC",
+    category: "revenue"
+  },
+  {
+    patternName: "Customer Revenue YoY Comparison",
+    patternDescription: "Compare revenue for the same customer across two years side by side",
+    triggerPhrases: ["customer revenue year over year", "customer yoy", "compare customer revenue 2024 vs 2025", "customer revenue last year vs this year"],
+    sqlTemplate: "SELECT bill_to_party AS customer, year, ROUND((SUM(amount_usd) / 1000000.0)::numeric, 2) AS pl_revenue FROM cube_fact_data WHERE year IN ({{year1}}, {{year2}}) AND month <= {{month}} AND cost_category = 'Revenue Summary' AND COALESCE(TRIM(order_reason),'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2') AND NOT starts_with(COALESCE(TRIM(gl_account),'x'), '139') AND bill_to_party IS NOT NULL GROUP BY bill_to_party, year ORDER BY bill_to_party, year",
+    templateVariables: { year1: "required", year2: "required", month: "required" },
+    exampleQuestion: "Compare customer revenue 2024 vs 2025 YTD June",
+    exampleSql: "SELECT bill_to_party AS customer, year, ROUND((SUM(amount_usd)/1000000.0)::numeric,2) AS pl_revenue FROM cube_fact_data WHERE year IN (2024,2025) AND month<=6 AND cost_category='Revenue Summary' AND COALESCE(TRIM(order_reason),'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2') AND NOT starts_with(COALESCE(TRIM(gl_account),'x'),'139') AND bill_to_party IS NOT NULL GROUP BY bill_to_party, year ORDER BY bill_to_party, year",
+    category: "revenue"
+  },
   {
     patternName: "YTD Revenue Query",
     patternDescription: "Get year-to-date revenue for current or specified year/month",

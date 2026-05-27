@@ -1,1 +1,2 @@
 - [queryContext follow-up architecture](querycontext-followups.md) — structured_query from Python saved in msg metadata; follow-ups skip LLM re-parse via pre-parsed context
+- [Customer Revenue Feature](customer-revenue-feature.md) — bill_to_party column + P&L exclusion rules + CUSTOMER fast-path placement in semantic_sql_service.py

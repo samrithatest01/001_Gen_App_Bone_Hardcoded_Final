@@ -33,6 +33,7 @@ import { addSsoGroupColumnsToDomains } from "./migrations/add-sso-group-columns"
 import { addEmailConfigColumnsToDomains } from "./migrations/add-email-config-columns";
 import { addAiConfigColumnsToDomains } from "./migrations/add-ai-config-columns";
 import { fixAzureBlobConnectorSchedules } from "./migrations/fix-azure-blob-connector-schedules";
+import { addCustomerColumns } from "./migrations/add-customer-columns";
 
 const app = express();
 
@@ -224,6 +225,9 @@ app.use(session({
 
   // Add AI provider config columns to domains table + embedding_3072 to embedding tables
   await addAiConfigColumnsToDomains();
+
+  // Add customer columns (bill_to_party, project_type) to cube_fact_data
+  await addCustomerColumns();
 
   await seedDatabase();
   await fixAzureBlobConnectorSchedules();
