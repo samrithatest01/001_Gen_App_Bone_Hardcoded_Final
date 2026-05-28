@@ -13659,6 +13659,42 @@ Return a JSON object with:
                     metric_ids, cube_id, intent, domain)
 
             # ================================================================
+            # CUSTOMER FAST-PATH (pre-bypass)
+            # Must run BEFORE the use_calculation pre-set dispatch so that
+            # queries like "top 5 customers by revenue" are not swallowed by
+            # the generic Revenue Summary builder (which groups by region_entity).
+            # ================================================================
+            _cust_original_query = intent.get('original_query', '')
+            _cust_q_lower = _cust_original_query.lower()
+            _is_customer_rev = bool(
+                re.search(r'\bcustomers?\b|\bbill.?to\b|\bbill to party\b', _cust_q_lower)
+            ) and bool(
+                re.search(r'\brevenue\b|\bpl\b|\bp&l\b', _cust_q_lower)
+            )
+            if _is_customer_rev and not is_nemko and _cust_original_query:
+                _cust_currency  = detect_currency(_cust_original_query)
+                _cust_amt_col   = 'amount_inr' if _cust_currency == 'INR' else 'amount_usd'
+                _cust_top_match = re.search(r'\btop\s+(\d+)\b', _cust_q_lower)
+                _cust_top_n     = int(_cust_top_match.group(1)) if _cust_top_match else None
+                _cust_name      = None
+                _cust_nm_match  = re.search(
+                    r'(?:for|of|from|revenue for)\s+([A-Z][^,?\n]{3,50}?)(?:\s+(?:in|for|ytd|yoy|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d{4})|$)',
+                    _cust_original_query, re.IGNORECASE
+                )
+                if _cust_nm_match:
+                    _cust_name = _cust_nm_match.group(1).strip()
+                intent = self._inject_time_from_query(intent, _cust_original_query)
+                where_parts, params = self._build_where_parts(intent, cube_id, domain)
+                logger.info(
+                    f"Customer pre-bypass fast-path: top_n={_cust_top_n}, "
+                    f"customer={_cust_name}, currency={_cust_currency}"
+                )
+                return self._build_customer_revenue_sql(
+                    where_parts, params, rounding=2,
+                    amt_col=_cust_amt_col, top_n=_cust_top_n, customer_name=_cust_name
+                )
+
+            # ================================================================
             # USE_CALCULATION PRE-SET DISPATCH
             # If a fast-path sub-path already set use_calculation in the intent
             # (e.g. 'gb p&l revenue', 'gb p&l gross margin', 'gb p&l total direct cost',
@@ -13704,7 +13740,7 @@ Return a JSON object with:
                 # bill_to_party instead of region_entity.
                 # ----------------------------------------------------------------
                 _is_customer_revenue = bool(
-                    re.search(r'\bcustomer\b|\bbill.?to\b|\bbill to party\b', _q_lower)
+                    re.search(r'\bcustomers?\b|\bbill.?to\b|\bbill to party\b', _q_lower)
                 ) and bool(
                     re.search(r'\brevenue\b|\bpl\b|\bp&l\b', _q_lower)
                 )
