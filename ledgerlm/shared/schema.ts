@@ -954,8 +954,6 @@ export const cubeFactData = pgTable("cube_fact_data", {
   bpRate: numeric("bp_rate"),
   entityCategory: varchar("entity_category", { length: 255 }),
   entitySubCategory: varchar("entity_sub_category", { length: 255 }),
-  projectType: varchar("project_type", { length: 255 }),
-  billToParty: varchar("bill_to_party", { length: 500 }),
 }, (table) => ({
   cubeIdIdx: index("cube_fact_data_cube_id_idx").on(table.cubeId),
   yearMonthIdx: index("cube_fact_data_year_month_idx").on(table.year, table.month),

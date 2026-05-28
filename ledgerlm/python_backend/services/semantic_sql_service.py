@@ -1185,13 +1185,6 @@ _COLUMN_MAPPING = {
     'BP_Rate': 'bp_rate',
     'Entity_Category': 'entity_category',
     'Entity_Sub_Category': 'entity_sub_category',
-    # Customer & project type columns (Phase 2 additions)
-    'BillToPartyLegalEntityFullName': 'bill_to_party',
-    'Bill To Party Legal Entity Full Name': 'bill_to_party',
-    'BillToParty': 'bill_to_party',
-    'Customer': 'bill_to_party',
-    'Project Type': 'project_type',
-    'ProjectType': 'project_type',
 }
 
 # Backward compatibility: COLUMN_MAPPING for direct dict access
@@ -1537,10 +1530,7 @@ DIMENSION_COLUMNS = [
     'res_section',
     'report',
     'entity_category',
-    'entity_sub_category',
-    # Customer & project type dimensions (Phase 2)
-    'bill_to_party',
-    'project_type',
+    'entity_sub_category'
 ]
 
 # Cost category column relevance mapping (from Insights_All_Document)
@@ -4964,20 +4954,10 @@ These handle complex multi-step calculations that cannot be done with simple SUM
 IMPORTANT: Set use_calculation even if the user has typos in their query!
 Example: "outsorcign capacty end" → use_calculation: "Outsourcing Capacity End"
 
-9. For CUSTOMER / BILL-TO-PARTY queries (top customers, revenue by customer, customer revenue, customer name):
-   - Add filter: {{"column": "cost_category", "operator": "=", "value": "Revenue Summary"}}
-   - Apply standard P&L exclusions: order_reason NOT IN (YEH,YEI,YEJ,YEK,YN2), GL NOT LIKE 139%
-   - Group by "bill_to_party" column
-   - For "top N customers": add limit=N, order by revenue DESC
-   - For specific customer name: add {{"column": "bill_to_party", "operator": "ILIKE", "value": "%name%"}}
-   - The column is named bill_to_party in the database (maps from BillToPartyLegalEntityFullName in Excel)
-   - Examples: "top 5 customers", "revenue for Robert Bosch GmbH", "customer revenue breakdown BGSW"
-
 COLUMN-TO-COST-CATEGORY ROUTING:
 - "New Service Area" → ONLY in Cost Summary (use cost_category="Cost Summary")
 - "Service Area" → ONLY in GB Wise END Capacity (use cost_category="GB Wise END Capacity")
 - "ProjSubServiceArea", "ResSubServiceArea", "ResDept" → ONLY in Billing Utilization Summary
-- "bill_to_party" / customer → ONLY in Revenue Summary with P&L exclusions
 
 GROUPING EXAMPLES:
 - "costs by new service area" → cost_category="Cost Summary", group_by=["new_service_area"]
@@ -12290,91 +12270,6 @@ Return a JSON object with:
             'calculation_type': 'entity_pl_revenue'
         }
 
-    # ==================== CUSTOMER REVENUE BUILDER ====================
-
-    def _build_customer_revenue_sql(self, where_parts: List[str], params: List,
-                                     rounding: int,
-                                     amt_col: str = 'amount_usd',
-                                     top_n: int = None,
-                                     customer_name: str = None) -> Dict[str, Any]:
-        """
-        Customer Revenue (bill_to_party) — same P&L exclusions as GB P&L Revenue.
-
-        Supports:
-          - Top N customers: ranked by pl_revenue DESC, LIMIT top_n
-          - Specific customer lookup: bill_to_party ILIKE '%name%'
-          - By entity: pass region_entity in where_parts
-          - YoY: pass year IN (...) in where_parts
-
-        Formula:
-          SUM(amount_usd) WHERE cost_category='Revenue Summary'
-            AND order_reason NOT IN (YEH,YEI,YEJ,YEK,YN2)
-            AND gl_account NOT LIKE '139%'
-          GROUP BY bill_to_party
-        """
-        raw_where = self._embed_params_in_where(where_parts, params)
-        col_alias = 'pl_revenue_inr' if amt_col == 'amount_inr' else 'pl_revenue'
-
-        # Detect if caller requested year breakdown (multi-year YoY)
-        _year_in_match = re.search(r'\byear\s+IN\s*\(([^)]+)\)', raw_where, re.IGNORECASE)
-        _year_eq_all   = re.findall(r'\byear\s*=\s*(\d{4})\b', raw_where, re.IGNORECASE)
-        _is_multi_year = bool(_year_in_match) or len(set(_year_eq_all)) > 1
-
-        # Customer name filter — add ILIKE if caller provides a name
-        _customer_filter = ""
-        if customer_name:
-            safe_name = customer_name.replace("'", "''")
-            _customer_filter = f"AND bill_to_party ILIKE '%{safe_name}%'"
-
-        _limit_clause = f"LIMIT {int(top_n)}" if top_n else ""
-
-        if _is_multi_year:
-            # YoY: one row per (customer, year)
-            sql = f"""
-                SELECT
-                    bill_to_party AS customer,
-                    year,
-                    ROUND((SUM({amt_col}) / 1000000.0)::numeric, {rounding}) AS {col_alias}
-                FROM cube_fact_data
-                WHERE {raw_where}
-                  AND cost_category = 'Revenue Summary'
-                  AND COALESCE(TRIM(order_reason), 'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2')
-                  AND NOT starts_with(COALESCE(TRIM(gl_account), 'x'), '139')
-                  AND bill_to_party IS NOT NULL
-                  {_customer_filter}
-                GROUP BY bill_to_party, year
-                ORDER BY year, {col_alias} DESC
-                {_limit_clause}
-            """
-        else:
-            # Single period: one row per customer
-            sql = f"""
-                SELECT
-                    bill_to_party AS customer,
-                    ROUND((SUM({amt_col}) / 1000000.0)::numeric, {rounding}) AS {col_alias}
-                FROM cube_fact_data
-                WHERE {raw_where}
-                  AND cost_category = 'Revenue Summary'
-                  AND COALESCE(TRIM(order_reason), 'x') NOT IN ('YEH','YEI','YEJ','YEK','YN2')
-                  AND NOT starts_with(COALESCE(TRIM(gl_account), 'x'), '139')
-                  AND bill_to_party IS NOT NULL
-                  {_customer_filter}
-                GROUP BY bill_to_party
-                ORDER BY {col_alias} DESC
-                {_limit_clause}
-            """
-
-        logger.info(
-            f"Generated Customer Revenue SQL (top_n={top_n}, customer_name={customer_name}, "
-            f"col={amt_col}, alias={col_alias}, multi_year={_is_multi_year})"
-        )
-        return {
-            'success': True,
-            'sql': sql,
-            'params': [],
-            'calculation_type': 'customer_revenue'
-        }
-
     # ==================== END NEW WW KPI BUILDERS ====================
 
     # ==================== NEMKO P&L SQL BUILDERS ====================
@@ -13659,42 +13554,6 @@ Return a JSON object with:
                     metric_ids, cube_id, intent, domain)
 
             # ================================================================
-            # CUSTOMER FAST-PATH (pre-bypass)
-            # Must run BEFORE the use_calculation pre-set dispatch so that
-            # queries like "top 5 customers by revenue" are not swallowed by
-            # the generic Revenue Summary builder (which groups by region_entity).
-            # ================================================================
-            _cust_original_query = intent.get('original_query', '')
-            _cust_q_lower = _cust_original_query.lower()
-            _is_customer_rev = bool(
-                re.search(r'\bcustomers?\b|\bbill.?to\b|\bbill to party\b', _cust_q_lower)
-            ) and bool(
-                re.search(r'\brevenue\b|\bpl\b|\bp&l\b', _cust_q_lower)
-            )
-            if _is_customer_rev and not is_nemko and _cust_original_query:
-                _cust_currency  = detect_currency(_cust_original_query)
-                _cust_amt_col   = 'amount_inr' if _cust_currency == 'INR' else 'amount_usd'
-                _cust_top_match = re.search(r'\btop\s+(\d+)\b', _cust_q_lower)
-                _cust_top_n     = int(_cust_top_match.group(1)) if _cust_top_match else None
-                _cust_name      = None
-                _cust_nm_match  = re.search(
-                    r'(?:for|of|from|revenue for)\s+([A-Z][^,?\n]{3,50}?)(?:\s+(?:in|for|ytd|yoy|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d{4})|$)',
-                    _cust_original_query, re.IGNORECASE
-                )
-                if _cust_nm_match:
-                    _cust_name = _cust_nm_match.group(1).strip()
-                intent = self._inject_time_from_query(intent, _cust_original_query)
-                where_parts, params = self._build_where_parts(intent, cube_id, domain)
-                logger.info(
-                    f"Customer pre-bypass fast-path: top_n={_cust_top_n}, "
-                    f"customer={_cust_name}, currency={_cust_currency}"
-                )
-                return self._build_customer_revenue_sql(
-                    where_parts, params, rounding=2,
-                    amt_col=_cust_amt_col, top_n=_cust_top_n, customer_name=_cust_name
-                )
-
-            # ================================================================
             # USE_CALCULATION PRE-SET DISPATCH
             # If a fast-path sub-path already set use_calculation in the intent
             # (e.g. 'gb p&l revenue', 'gb p&l gross margin', 'gb p&l total direct cost',
@@ -13733,53 +13592,13 @@ Return a JSON object with:
             # ================================================================
             original_query = intent.get('original_query', '')
             if original_query and not is_nemko and not has_cost_class_filter:
-                _q_lower = original_query.lower()
-                # ----------------------------------------------------------------
-                # CUSTOMER FAST-PATH: detect customer/bill-to-party revenue queries
-                # before the generic revenue fast-path, so they get grouped by
-                # bill_to_party instead of region_entity.
-                # ----------------------------------------------------------------
-                _is_customer_revenue = bool(
-                    re.search(r'\bcustomers?\b|\bbill.?to\b|\bbill to party\b', _q_lower)
-                ) and bool(
-                    re.search(r'\brevenue\b|\bpl\b|\bp&l\b', _q_lower)
-                )
-                if _is_customer_revenue:
-                    _currency = detect_currency(original_query)
-                    amt_col = 'amount_inr' if _currency == 'INR' else 'amount_usd'
-                    # Extract "top N" if present
-                    _top_n_match = re.search(r'\btop\s+(\d+)\b', _q_lower)
-                    _top_n = int(_top_n_match.group(1)) if _top_n_match else None
-                    # Extract specific customer name if mentioned after known keywords
-                    _cust_name = None
-                    _cust_match = re.search(
-                        r'(?:for|of|from|revenue for)\s+([A-Z][^,?\n]{3,50}?)(?:\s+(?:in|for|ytd|yoy|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d{4})|$)',
-                        original_query, re.IGNORECASE
-                    )
-                    if _cust_match:
-                        _cust_name = _cust_match.group(1).strip()
-                    # Quarter detection
-                    _rev_quarter_map = {'q1':[1,2,3],'q2':[4,5,6],'q3':[7,8,9],'q4':[10,11,12]}
-                    for _q, _qmonths in _rev_quarter_map.items():
-                        if _q in _q_lower:
-                            intent.setdefault('filters', [])
-                            intent['filters'] = [f for f in intent['filters'] if f.get('column') != 'month']
-                            intent['filters'].append({'column': 'month', 'operator': 'IN', 'value': _qmonths})
-                            break
-                    where_parts, params = self._build_where_parts(intent, cube_id, domain)
-                    rounding = 2
-                    logger.info(f"Customer fast-path: top_n={_top_n}, customer={_cust_name}, currency={_currency}")
-                    return self._build_customer_revenue_sql(
-                        where_parts, params, rounding,
-                        amt_col=amt_col, top_n=_top_n, customer_name=_cust_name
-                    )
-
                 # ----------------------------------------------------------------
                 # REVENUE FAST-PATH: detect "revenue" keyword before LLM routing.
                 # Prevents the LLM from confusing plain revenue queries with the
                 # budget_total_ww WW KPI metric.
                 # Also handles INR vs USD currency selection.
                 # ----------------------------------------------------------------
+                _q_lower = original_query.lower()
                 _is_revenue_query = bool(
                     re.search(r'\brevenue\b', _q_lower)
                 ) and not any(kw in _q_lower for kw in [
