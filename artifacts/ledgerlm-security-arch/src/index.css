@@ -11,12 +11,11 @@
 }
 
 :root {
-  /* Replace these with brand colors */
-  --slide-primary: #4f46e5;
-  --slide-accent: #06b6d4;
-  --slide-bg: #f8fafc;
-  --slide-text: #0f172a;
-  --slide-muted: #64748b;
+  --slide-primary: #1A1A2E;
+  --slide-accent: #2A7B7B;
+  --slide-bg: #FFFFFF;
+  --slide-text: #1A1A2E;
+  --slide-muted: #4A4A68;
   --font-display-family: "Inter", system-ui, sans-serif;
   --font-body-family: "Inter", system-ui, sans-serif;
   color-scheme: light;
