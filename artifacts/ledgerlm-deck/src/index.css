@@ -11,15 +11,18 @@
 }
 
 :root {
-  /* Replace these with brand colors */
-  --slide-primary: #4f46e5;
-  --slide-accent: #06b6d4;
-  --slide-bg: #f8fafc;
-  --slide-text: #0f172a;
-  --slide-muted: #64748b;
+  --slide-primary: #7AA2F7;
+  --slide-accent: #9ECE6A;
+  --slide-bg: #1A1B26;
+  --slide-text: #C0CAF5;
+  --slide-muted: #565F89;
+  --slide-warn: #E0AF68;
+  --slide-error: #F7768E;
+  --slide-surface: #16161E;
   --font-display-family: "Inter", system-ui, sans-serif;
   --font-body-family: "Inter", system-ui, sans-serif;
-  color-scheme: light;
+  --font-mono-family: "DM Mono", monospace;
+  color-scheme: dark;
 }
 
 html,
