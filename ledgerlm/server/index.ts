@@ -34,6 +34,8 @@ import { addEmailConfigColumnsToDomains } from "./migrations/add-email-config-co
 import { addAiConfigColumnsToDomains } from "./migrations/add-ai-config-columns";
 import { fixAzureBlobConnectorSchedules } from "./migrations/fix-azure-blob-connector-schedules";
 import { addCustomerColumns } from "./migrations/add-customer-columns";
+import { createAuditLogTable } from "./migrations/create-audit-log";
+import rateLimit from "express-rate-limit";
 
 const app = express();
 
@@ -163,6 +165,36 @@ app.use(session({
   },
 }));
 
+// ── Rate limiting ─────────────────────────────────────────────────────────────
+const globalApiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests, please try again in a minute.' },
+  skip: (req) => req.path.startsWith('/api/auth/verify-otp') || req.path.startsWith('/api/auth/resend-otp'),
+});
+
+const chatApiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many AI queries, please wait before sending more.' },
+});
+
+const uploadApiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many file uploads, please wait 15 minutes.' },
+});
+
+app.use('/api/', globalApiLimiter);
+app.use('/api/chats', chatApiLimiter);
+app.use('/api/documents', uploadApiLimiter);
+
 (async () => {
   // Ensure scheduler_config table exists (required for scheduler service)
   await createSchedulerConfig();
@@ -228,6 +260,7 @@ app.use(session({
 
   // Add project_type and customer columns to cube_fact_data
   await addCustomerColumns();
+  await createAuditLogTable();
 
   await seedDatabase();
   await fixAzureBlobConnectorSchedules();

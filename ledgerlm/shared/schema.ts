@@ -1554,6 +1554,22 @@ export const validatePasswordStrength = (password: string): {
   return { isValid, errors, strength };
 };
 
+export const auditLogs = pgTable("audit_logs", {
+  id:         varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId:     varchar("user_id"),
+  action:     varchar("action", { length: 50 }).notNull(),
+  resource:   varchar("resource", { length: 100 }),
+  resourceId: varchar("resource_id"),
+  ipAddress:  varchar("ip_address", { length: 45 }),
+  status:     varchar("status", { length: 20 }).notNull().default("success"),
+  details:    jsonb("details"),
+  createdAt:  timestamp("created_at").notNull().defaultNow(),
+}, (table) => ({
+  userIdIdx:    index("audit_logs_user_id_idx").on(table.userId),
+  actionIdx:    index("audit_logs_action_idx").on(table.action),
+  createdAtIdx: index("audit_logs_created_at_idx").on(table.createdAt),
+}));
+
 // Zod schema for password validation
 export const strongPasswordSchema = z.string()
   .min(PASSWORD_REQUIREMENTS.minLength, `Password must be at least ${PASSWORD_REQUIREMENTS.minLength} characters`)

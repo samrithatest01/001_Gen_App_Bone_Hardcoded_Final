@@ -18,6 +18,7 @@ router = APIRouter()
 
 # Import service
 from services.semantic_sql_service import semantic_sql_service, detect_currency, get_currency_label
+from services.content_safety import screen_prompt
 
 
 class SemanticQueryRequest(BaseModel):
@@ -145,10 +146,20 @@ async def execute_structured_query(request: StructuredQueryRequest):
     """
     try:
         logger.info(f"Executing structured query for cube {request.cube_id}")
-        
+
         intent = request.structured_query
         original_query = intent.get('original_query', '')
-        
+
+        # Content Safety: screen the original user query before SQL compilation
+        if original_query:
+            allowed, reason = await screen_prompt(original_query)
+            if not allowed:
+                logger.warning(f"Content Safety blocked structured query for cube {request.cube_id}: {reason}")
+                return StructuredQueryResponse(
+                    success=False,
+                    error=f"Query blocked by content safety policy: {reason}"
+                )
+
         # Check if this is a plan query and try to get plan data first
         # Pass domain for multi-tenant routing (Bosch vs Nemko)
         plan_detection = semantic_sql_service.detect_plan_type(original_query, request.domain)
@@ -312,7 +323,16 @@ async def execute_semantic_query(request: SemanticQueryRequest):
         original_query = request.query
         processed_query = request.query
         time_context = None
-        
+
+        # Content Safety: screen user prompt before any LLM processing
+        allowed, reason = await screen_prompt(original_query)
+        if not allowed:
+            logger.warning(f"Content Safety blocked query for cube {request.cube_id}: {reason}")
+            return QueryExecutionResponse(
+                success=False,
+                error=f"Query blocked by content safety policy: {reason}"
+            )
+
         # Step 0a: Rephrase query to fix misspellings and normalize terms
         rephrase_result = semantic_sql_service.rephrase_user_query(request.query, request.cube_id)
         if rephrase_result.get('was_modified'):

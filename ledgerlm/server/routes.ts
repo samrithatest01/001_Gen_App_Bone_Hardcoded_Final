@@ -59,6 +59,7 @@ import {
   encryptSensitiveFields,
   redactSensitiveFields,
 } from "./utils/encryption";
+import { writeAuditLog, extractIp } from "./services/auditLogger";
 
 const signinSchema = z.object({
   email: z.string().email("Invalid email address"),
@@ -75,6 +76,40 @@ const verifyOtpSchema = z.object({
 
 const resendOtpSchema = z.object({
   email: z.string().email("Invalid email address"),
+});
+
+const createDomainSchema = z.object({
+  name:               z.string().min(1).max(253),
+  adminEmail:         z.string().email(),
+  defaultOtp:         z.string().length(6).optional().nullable(),
+  authMethod:         z.enum(["otp", "microsoft_sso"]).optional(),
+  ssoTenantId:        z.string().max(200).optional().nullable(),
+  ssoClientId:        z.string().max(200).optional().nullable(),
+  ssoClientSecret:    z.string().max(500).optional().nullable(),
+  ssoGroupId:         z.string().max(200).optional().nullable(),
+  ssoDefaultRole:     z.enum(["admin", "standard"]).optional(),
+  emailProvider:      z.string().max(50).optional(),
+  emailSmtpUser:      z.string().max(200).optional().nullable(),
+  emailSmtpPass:      z.string().max(500).optional().nullable(),
+  emailFromAddress:   z.string().email().optional().nullable(),
+  emailFromName:      z.string().max(100).optional().nullable(),
+  aiProvider:         z.string().max(50).optional(),
+  aiEndpoint:         z.string().url().optional().nullable(),
+  aiApiKey:           z.string().max(500).optional().nullable(),
+  aiChatModel:        z.string().max(100).optional().nullable(),
+  aiChatApiVersion:   z.string().max(50).optional().nullable(),
+  aiEmbeddingModel:   z.string().max(100).optional().nullable(),
+  aiEmbeddingApiVersion: z.string().max(50).optional().nullable(),
+  aiSystemPrompt:     z.string().max(5000).optional().nullable(),
+});
+
+const createCubeSchema = z.object({
+  name:            z.string().min(1).max(255),
+  description:     z.string().max(1000).optional().nullable(),
+  domainId:        z.string().optional(),
+  sourceType:      z.string().max(50).optional(),
+  connectorId:     z.string().optional(),
+  ingestionConfig: z.record(z.unknown()).optional().nullable(),
 });
 
 const uploadDir = path.join(process.cwd(), "uploads");
@@ -623,6 +658,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await storage.updateUserLastLogin(user.id);
 
       await ensureCompanyMembershipForUser(user.id, user.username);
+
+      writeAuditLog({
+        userId:    user.id,
+        action:    "LOGIN",
+        resource:  "auth",
+        ipAddress: extractIp(req),
+        status:    "success",
+        details:   { email: user.username, method: "otp" },
+      }).catch(() => {});
 
       let deviceToken: string | undefined;
       if (rememberDevice) {
@@ -1444,6 +1488,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         fileSize: req.file.size.toString(),
         fileType: req.file.mimetype,
       });
+
+      writeAuditLog({
+        userId:     userId,
+        action:     "FILE_UPLOAD",
+        resource:   "document",
+        resourceId: document.id,
+        ipAddress:  extractIp(req),
+        status:     "success",
+        details:    { fileName: req.file.originalname, fileSize: req.file.size, mimeType: req.file.mimetype },
+      }).catch(() => {});
 
       res.status(201).json(document);
     } catch (error) {
@@ -3390,11 +3444,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Create a new domain (Super Admin only)
   app.post("/api/super-admin/domains", requireSuperAdmin, async (req, res) => {
     try {
+      const parsed = createDomainSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: "Invalid request", details: parsed.error.flatten().fieldErrors });
+      }
       const { name, adminEmail, defaultOtp, authMethod, ssoTenantId, ssoClientId, ssoClientSecret,
               ssoGroupId, ssoDefaultRole,
               emailProvider, emailSmtpUser, emailSmtpPass, emailFromAddress, emailFromName,
               aiProvider, aiEndpoint, aiApiKey, aiChatModel, aiChatApiVersion,
-              aiEmbeddingModel, aiEmbeddingApiVersion, aiSystemPrompt } = req.body;
+              aiEmbeddingModel, aiEmbeddingApiVersion, aiSystemPrompt } = parsed.data;
 
       if (!name || !adminEmail) {
         return res
@@ -6655,6 +6713,11 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
   // Create a new cube
   app.post("/api/domain-admin/cubes", requireDomainAdmin, async (req, res) => {
     try {
+      const cubeParsed = createCubeSchema.safeParse(req.body);
+      if (!cubeParsed.success) {
+        return res.status(400).json({ error: "Invalid request", details: cubeParsed.error.flatten().fieldErrors });
+      }
+
       const isSuperAdmin = (req as any).isSuperAdmin;
       const user = (req as any).user;
 
@@ -6670,7 +6733,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         domainId = (req as any).domain.id;
       }
 
-      const { name, description } = req.body;
+      const { name, description } = cubeParsed.data;
 
       if (!name || typeof name !== "string" || name.trim().length === 0) {
         return res.status(400).json({ error: "Cube name is required" });
