@@ -12,3 +12,9 @@ id = "rEhjrFzcluds4y0utNvST"
 uri = "file://.local/outputs/LedgerLM-Security-Architecture.pptx"
 type = "slides"
 title = "LedgerLM Security & Architecture (PPTX)"
+
+[[outputs]]
+id = "lphYBMpJWA3TXHDhmkSPX"
+uri = "file://.local/outputs/HARCODE_SQL_BGS_LLM.pptx"
+type = "slides"
+title = "HARCODE_SQL_BGS_LLM.pptx"
