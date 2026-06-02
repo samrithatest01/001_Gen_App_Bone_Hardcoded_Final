@@ -55,7 +55,7 @@ export default function Slide07IngestionFlow() {
         <div style={{ display: "flex", alignItems: "stretch", gap: "0", flex: 1 }}>
 
           {/* Step 1 */}
-          <div style={{ flex: 1, display: "flex", flexDirection: "column', gap: '1vh" }}>
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "1vh" }}>
             <div style={{ backgroundColor: "rgba(224,175,104,0.08)", border: "1px solid rgba(224,175,104,0.25)", borderRadius: "0.5vw 0 0 0.5vw", padding: "2.5vh 2vw", height: "100%", display: "flex", flexDirection: "column" }}>
               <div style={{ fontSize: "0.8vw", color: "#E0AF68", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: "1.2vh" }}>Step 1</div>
               <div style={{ fontSize: "1.1vw", fontWeight: 700, color: "#FFFFFF", marginBottom: "1vh" }}>Azure Blob Storage</div>
