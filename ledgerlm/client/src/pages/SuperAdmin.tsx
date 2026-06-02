@@ -5,14 +5,18 @@ import { Input } from '@/components/ui/input';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogDescription, DialogFooter } from '@/components/ui/dialog';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
 import { apiRequest, queryClient } from '@/lib/queryClient';
 import { getAuthUser } from '@/lib/auth';
-import { Trash2, Plus, Users, Globe, Key, Edit, Shield, Lock, Cpu } from 'lucide-react';
+import { Trash2, Plus, Users, Globe, Key, Edit, Shield, Lock, Cpu, ClipboardList, HardDrive, Timer } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
 import { useLocation } from 'wouter';
+import AuditLogTab from '@/components/admin/AuditLogTab';
+import BackupTab from '@/components/admin/BackupTab';
+import RetentionTab from '@/components/admin/RetentionTab';
 
 interface Domain {
   id: string;
@@ -280,10 +284,26 @@ export default function SuperAdmin() {
             <div>
               <h1 className="text-xl font-semibold text-foreground flex items-center gap-2">
                 <Shield className="h-5 w-5" />
-                Super Admin - Domain Management
+                Super Admin
               </h1>
-              <p className="text-sm text-muted-foreground">Manage domains and assign domain administrators</p>
+              <p className="text-sm text-muted-foreground">Manage domains, audit logs, backups, and data retention</p>
             </div>
+          </div>
+
+          <Tabs defaultValue="domains" className="flex-1 flex flex-col overflow-hidden">
+            <div className="px-6 lg:px-8 pt-4 pb-0 border-b flex-shrink-0">
+              <TabsList className="h-9 mb-0">
+                <TabsTrigger value="domains" className="text-xs gap-1.5"><Globe className="h-3.5 w-3.5" />Domains</TabsTrigger>
+                <TabsTrigger value="audit" className="text-xs gap-1.5"><ClipboardList className="h-3.5 w-3.5" />Audit Log</TabsTrigger>
+                <TabsTrigger value="backup" className="text-xs gap-1.5"><HardDrive className="h-3.5 w-3.5" />Backup & Recovery</TabsTrigger>
+                <TabsTrigger value="retention" className="text-xs gap-1.5"><Timer className="h-3.5 w-3.5" />Retention</TabsTrigger>
+              </TabsList>
+            </div>
+
+            {/* ── Domains Tab ─────────────────────────────────────────────────── */}
+            <TabsContent value="domains" className="flex-1 overflow-auto m-0 p-0">
+              <div className="px-6 lg:px-8 py-3 flex items-center justify-between gap-3 flex-shrink-0 border-b">
+                <p className="text-sm text-muted-foreground">Manage tenant domains and assign domain administrators</p>
             <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
               <DialogTrigger asChild>
                 <Button data-testid="button-create-domain">
@@ -735,6 +755,23 @@ export default function SuperAdmin() {
               </CardContent>
             </Card>
           </div>
+            </TabsContent>
+
+            {/* ── Audit Log Tab ──────────────────────────────────────────── */}
+            <TabsContent value="audit" className="flex-1 overflow-auto m-0 p-6">
+              <AuditLogTab />
+            </TabsContent>
+
+            {/* ── Backup & Recovery Tab ──────────────────────────────────── */}
+            <TabsContent value="backup" className="flex-1 overflow-auto m-0 p-6">
+              <BackupTab />
+            </TabsContent>
+
+            {/* ── Retention Policies Tab ─────────────────────────────────── */}
+            <TabsContent value="retention" className="flex-1 overflow-auto m-0 p-6">
+              <RetentionTab />
+            </TabsContent>
+          </Tabs>
         </div>
       </div>
 

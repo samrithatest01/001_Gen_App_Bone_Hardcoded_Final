@@ -35,6 +35,9 @@ import { addAiConfigColumnsToDomains } from "./migrations/add-ai-config-columns"
 import { fixAzureBlobConnectorSchedules } from "./migrations/fix-azure-blob-connector-schedules";
 import { addCustomerColumns } from "./migrations/add-customer-columns";
 import { createAuditLogTable } from "./migrations/create-audit-log";
+import { createRetentionPoliciesTable } from "./migrations/create-retention-policies";
+import { runRetentionEngine } from "./services/retentionEngine";
+import { runBackup } from "./services/backupService";
 import rateLimit from "express-rate-limit";
 
 const app = express();
@@ -261,11 +264,50 @@ app.use('/api/documents', uploadApiLimiter);
   // Add project_type and customer columns to cube_fact_data
   await addCustomerColumns();
   await createAuditLogTable();
+  await createRetentionPoliciesTable();
 
   await seedDatabase();
   await fixAzureBlobConnectorSchedules();
   
   const server = await registerRoutes(app);
+
+  // ── Graceful shutdown ───────────────────────────────────────────────────────
+  // Azure App Service sends SIGTERM before stopping a container.
+  // We stop accepting new connections, let in-flight requests finish (30s max),
+  // then exit — so no user query is cut off mid-response.
+  const shutdown = (signal: string) => {
+    log(`${signal} received — starting graceful shutdown`);
+    server.close(() => {
+      log("All connections drained — exiting");
+      process.exit(0);
+    });
+    setTimeout(() => {
+      log("Shutdown timeout reached — forcing exit");
+      process.exit(1);
+    }, 30_000);
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT",  () => shutdown("SIGINT"));
+
+  // ── Nightly scheduler jobs ──────────────────────────────────────────────────
+  // Run at 02:00 UTC — after Anaplan jobs (06:00 IST = 00:30 UTC)
+  const scheduleNightlyJobs = () => {
+    const now = new Date();
+    const next2am = new Date();
+    next2am.setUTCHours(2, 0, 0, 0);
+    if (next2am <= now) next2am.setUTCDate(next2am.getUTCDate() + 1);
+    const delay = next2am.getTime() - now.getTime();
+    setTimeout(() => {
+      runRetentionEngine("scheduler").catch((e) => logger.error({ e }, "Retention engine error"));
+      runBackup("scheduler").catch((e) => logger.error({ e }, "Backup error"));
+      setInterval(() => {
+        runRetentionEngine("scheduler").catch((e) => logger.error({ e }, "Retention engine error"));
+        runBackup("scheduler").catch((e) => logger.error({ e }, "Backup error"));
+      }, 24 * 60 * 60 * 1000);
+    }, delay);
+    log(`Nightly jobs (retention + backup) scheduled — first run in ${Math.round(delay / 3600000)}h`);
+  };
+  scheduleNightlyJobs();
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;

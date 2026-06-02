@@ -19,7 +19,7 @@ from pythonjsonlogger.jsonlogger import JsonFormatter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import settings
-from api.routes import documents, embeddings, rag, enterprise, semantic_sql, schema_config
+from api.routes import documents, embeddings, rag, enterprise, semantic_sql, schema_config, health
 
 
 class _LedgerJsonFormatter(JsonFormatter):
@@ -97,6 +97,7 @@ app.include_router(rag.router, prefix="/api/v2/rag", tags=["rag"])
 app.include_router(enterprise.router, prefix="/api/v2/enterprise", tags=["enterprise"])
 app.include_router(semantic_sql.router, prefix="/api/v2", tags=["semantic-sql"])
 app.include_router(schema_config.router, prefix="/api/v2/schema-config", tags=["schema-config"])
+app.include_router(health.router, tags=["health"])
 
 @app.get("/")
 async def root():

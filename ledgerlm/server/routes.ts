@@ -13,7 +13,7 @@ import {
   insertQueryAuditSchema,
   enterpriseDocuments,
 } from "@shared/schema";
-import { eq, desc, sql as sqlTag } from "drizzle-orm";
+import { eq, desc, sql as sqlTag, sql } from "drizzle-orm";
 import { randomBytes } from "crypto";
 import { z } from "zod";
 import multer from "multer";
@@ -60,6 +60,8 @@ import {
   redactSensitiveFields,
 } from "./utils/encryption";
 import { writeAuditLog, extractIp } from "./services/auditLogger";
+import { runBackup, listBackups } from "./services/backupService";
+import { listRetentionPolicies, updateRetentionPolicy, runRetentionEngine } from "./services/retentionEngine";
 
 const signinSchema = z.object({
   email: z.string().email("Invalid email address"),
@@ -8571,6 +8573,215 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
     } catch (error: any) {
       console.error("Schema config proxy error:", error);
       res.status(500).json({ error: error.message });
+    }
+  });
+
+  // ── Health endpoint (Azure App Service probe) ─────────────────────────────
+  app.get("/api/health", async (_req, res) => {
+    const checks: Record<string, string> = {};
+    let healthy = true;
+
+    // DB check
+    try {
+      await db.execute(sql`SELECT 1`);
+      checks.database = "ok";
+    } catch (e: any) {
+      checks.database = `error: ${e.message?.slice(0, 80)}`;
+      healthy = false;
+    }
+
+    // Python backend check
+    try {
+      const resp = await fetch("http://localhost:8000/health", { signal: AbortSignal.timeout(3000) });
+      checks.python = resp.ok ? "ok" : `http_${resp.status}`;
+      if (!resp.ok) healthy = false;
+    } catch {
+      checks.python = "unreachable";
+      healthy = false;
+    }
+
+    const uptimeSeconds = Math.floor(process.uptime());
+    res.status(healthy ? 200 : 503).json({
+      status: healthy ? "healthy" : "degraded",
+      uptime_seconds: uptimeSeconds,
+      service: "LedgerLM API",
+      checks,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // ── Audit Log API ─────────────────────────────────────────────────────────
+  app.get("/api/super-admin/audit-logs", requireSuperAdmin, async (req, res) => {
+    try {
+      const { action, userId, status, from, to, page = "1", limit = "50" } = req.query as Record<string, string>;
+      const pageNum  = Math.max(1, parseInt(page));
+      const limitNum = Math.min(200, Math.max(1, parseInt(limit)));
+      const offsetNum = (pageNum - 1) * limitNum;
+
+      // Build parameterised WHERE clause using drizzle sql template tag
+      const parts: ReturnType<typeof sql>[] = [sql`1=1`];
+      if (action) parts.push(sql`action = ${action}`);
+      if (userId) parts.push(sql`(user_id = ${userId} OR details::text ILIKE ${'%' + userId + '%'})`);
+      if (status) parts.push(sql`status = ${status}`);
+      if (from)   parts.push(sql`created_at >= ${new Date(from)}`);
+      if (to)     parts.push(sql`created_at <= ${new Date(to)}`);
+      const where = sql.join(parts, sql` AND `);
+
+      const [dataRows, countRow] = await Promise.all([
+        db.execute(sql`SELECT id, user_id, action, resource, resource_id, ip_address, status, details, created_at FROM audit_logs WHERE ${where} ORDER BY created_at DESC LIMIT ${limitNum} OFFSET ${offsetNum}`),
+        db.execute(sql`SELECT COUNT(*) AS total FROM audit_logs WHERE ${where}`),
+      ]);
+
+      res.json({
+        logs: dataRows.rows,
+        total: Number((countRow.rows[0] as any).total),
+        page: pageNum,
+        limit: limitNum,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.get("/api/super-admin/audit-logs/stats", requireSuperAdmin, async (_req, res) => {
+    try {
+      const rows = await db.execute(sql`
+        SELECT action, status, COUNT(*) AS cnt
+        FROM audit_logs
+        WHERE created_at >= NOW() - INTERVAL '30 days'
+        GROUP BY action, status
+        ORDER BY cnt DESC
+      `);
+      const total = await db.execute(sql`SELECT COUNT(*) AS total FROM audit_logs`);
+      res.json({ breakdown: rows.rows, total: Number((total.rows[0] as any).total) });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.get("/api/super-admin/audit-logs/export", requireSuperAdmin, async (req, res) => {
+    try {
+      const { action, from, to } = req.query as Record<string, string>;
+      const exportParts: ReturnType<typeof sql>[] = [sql`1=1`];
+      if (action) exportParts.push(sql`action = ${action}`);
+      if (from)   exportParts.push(sql`created_at >= ${new Date(from)}`);
+      if (to)     exportParts.push(sql`created_at <= ${new Date(to)}`);
+      const exportWhere = sql.join(exportParts, sql` AND `);
+
+      const rows = await db.execute(sql`SELECT id, user_id, action, resource, resource_id, ip_address, status, details, created_at FROM audit_logs WHERE ${exportWhere} ORDER BY created_at DESC LIMIT 10000`);
+
+      const header = "id,user_id,action,resource,resource_id,ip_address,status,details,created_at\n";
+      const csv = header + (rows.rows as any[]).map((r) =>
+        [r.id, r.user_id, r.action, r.resource, r.resource_id, r.ip_address, r.status,
+          JSON.stringify(r.details || {}), r.created_at].map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")
+      ).join("\n");
+
+      const date = new Date().toISOString().slice(0, 10);
+      res.setHeader("Content-Type", "text/csv");
+      res.setHeader("Content-Disposition", `attachment; filename="ledgerlm-audit-log-${date}.csv"`);
+      res.send(csv);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // ── Backup API ────────────────────────────────────────────────────────────
+  app.get("/api/super-admin/backups", requireSuperAdmin, async (_req, res) => {
+    try {
+      const backups = await listBackups(30);
+      res.json(backups);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post("/api/super-admin/backups/trigger", requireSuperAdmin, async (req, res) => {
+    try {
+      const user = (req as any).user;
+      const triggeredBy = user?.username || "super-admin";
+      // Fire async — respond immediately so UI doesn't hang
+      res.json({ message: "Backup started", triggeredBy });
+      runBackup(triggeredBy).catch((e) => logger.error({ e }, "Manual backup error"));
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // ── System Status ─────────────────────────────────────────────────────────
+  app.get("/api/super-admin/system-status", requireSuperAdmin, async (_req, res) => {
+    try {
+      const [dbRow, auditCount, backupRow] = await Promise.all([
+        db.execute(sql`SELECT pg_database_size(current_database()) AS db_size, COUNT(*) AS table_count FROM information_schema.tables WHERE table_schema = 'public'`),
+        db.execute(sql`SELECT COUNT(*) AS total FROM audit_logs`),
+        db.execute(sql`SELECT status, created_at, size_bytes, filename FROM backup_logs ORDER BY created_at DESC LIMIT 1`).catch(() => ({ rows: [] })),
+      ]);
+
+      const dbInfo = dbRow.rows[0] as any;
+      const lastBackup = (backupRow.rows[0] as any) ?? null;
+
+      let pythonStatus = "unknown";
+      try {
+        const r = await fetch("http://localhost:8000/health", { signal: AbortSignal.timeout(3000) });
+        pythonStatus = r.ok ? "healthy" : "degraded";
+      } catch { pythonStatus = "unreachable"; }
+
+      res.json({
+        database: {
+          sizeBytes: Number(dbInfo?.db_size ?? 0),
+          tableCount: Number(dbInfo?.table_count ?? 0),
+          status: "connected",
+          provider: process.env.AZURE_POSTGRESQL_URL ? "Azure PostgreSQL" : "Neon PostgreSQL",
+        },
+        auditLog: { totalEvents: Number((auditCount.rows[0] as any)?.total ?? 0) },
+        lastBackup: lastBackup ? {
+          status: lastBackup.status,
+          filename: lastBackup.filename,
+          sizeBytes: Number(lastBackup.size_bytes),
+          createdAt: lastBackup.created_at,
+        } : null,
+        python: { status: pythonStatus },
+        uptime: Math.floor(process.uptime()),
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // ── Retention Policies API ────────────────────────────────────────────────
+  app.get("/api/super-admin/retention-policies", requireSuperAdmin, async (_req, res) => {
+    try {
+      res.json(await listRetentionPolicies());
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.patch("/api/super-admin/retention-policies/:id", requireSuperAdmin, async (req, res) => {
+    try {
+      const { retainDays, enabled } = req.body;
+      const updated = await updateRetentionPolicy(req.params.id, { retainDays, enabled });
+      if (!updated) return res.status(404).json({ error: "Policy not found" });
+      writeAuditLog({
+        userId: (req as any).user?.id,
+        action: "ADMIN_DOMAIN_UPDATE",
+        resource: "retention_policy",
+        resourceId: req.params.id,
+        ipAddress: extractIp(req),
+        details: { retainDays, enabled },
+      }).catch(() => {});
+      res.json(updated);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post("/api/super-admin/retention-policies/run", requireSuperAdmin, async (req, res) => {
+    try {
+      const user = (req as any).user;
+      res.json({ message: "Retention engine started" });
+      runRetentionEngine(user?.username || "manual").catch((e) => logger.error({ e }, "Manual retention error"));
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
     }
   });
 
