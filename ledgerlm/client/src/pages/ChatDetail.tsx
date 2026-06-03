@@ -1184,7 +1184,7 @@ export default function ChatDetail() {
                           key={i}
                           variant="outline"
                           className="cursor-pointer hover-elevate px-3 py-1.5"
-                          onClick={() => handleSuggestedQuestion(question)}
+                          onClick={() => setInput(question)}
                         >
                           {question}
                         </Badge>
