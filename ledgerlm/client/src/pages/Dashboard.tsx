@@ -272,14 +272,13 @@ export default function Dashboard() {
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
                   {quickActions.map((action, index) => (
-                    <button
+                    <div
                       key={index}
-                      onClick={() => handleQuickAction(action)}
-                      className="px-3 py-2 rounded-xl border border-border bg-white hover-elevate text-sm text-foreground text-center transition-all"
+                      className="px-3 py-2 rounded-xl border border-border bg-white text-sm text-foreground text-center select-none"
                       data-testid={`button-quick-action-${index}`}
                     >
                       {action}
-                    </button>
+                    </div>
                   ))}
                 </div>
               </div>
