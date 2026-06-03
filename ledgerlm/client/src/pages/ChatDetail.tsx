@@ -1180,14 +1180,12 @@ export default function ChatDetail() {
                         "Highlight cash flow insights",
                         "Analyze expense breakdown",
                       ].map((question, i) => (
-                        <Badge
+                        <div
                           key={i}
-                          variant="outline"
-                          className="cursor-pointer hover-elevate px-3 py-1.5"
-                          onClick={() => setInput(question)}
+                          className="px-3 py-1.5 rounded-full border border-border bg-white text-sm text-foreground select-none"
                         >
                           {question}
-                        </Badge>
+                        </div>
                       ))}
                     </div>
                   </div>
