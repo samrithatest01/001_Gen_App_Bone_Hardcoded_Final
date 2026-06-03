@@ -1486,6 +1486,7 @@ export default function ChatDetail() {
                       {message.role === "assistant" &&
                         index === messages.length - 1 &&
                         showSuggestedQuestions &&
+                        false && /* follow-up chips hidden */
                         !isStreaming && (() => {
                           const qCtx = (message.metadata as any)?.queryContext as Record<string, any> | undefined;
                           const contextFollowUps = qCtx ? generateFollowUpsFromContext(qCtx) : [];
