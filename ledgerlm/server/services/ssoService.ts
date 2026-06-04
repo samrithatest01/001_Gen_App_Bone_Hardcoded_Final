@@ -23,6 +23,10 @@ function getMsalClient(domain: Domain): ConfidentialClientApplication {
 }
 
 export function buildRedirectUri(req: { protocol: string; headers: Record<string, any>; get: (h: string) => string | undefined }): string {
+  // If APP_URL is explicitly set (production/Azure), always use it — most reliable
+  if (process.env.APP_URL) {
+    return `${process.env.APP_URL.replace(/\/$/, '')}/api/auth/sso/microsoft/callback`;
+  }
   const proto = ((req.headers['x-forwarded-proto'] as string) || req.protocol).split(',')[0].trim();
   const host = ((req.headers['x-forwarded-host'] as string) || req.get('host') || 'localhost:5000').split(',')[0].trim();
   return `${proto}://${host}/api/auth/sso/microsoft/callback`;
