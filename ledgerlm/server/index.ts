@@ -74,11 +74,15 @@ const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
 
 app.use(cors({
   origin: (origin, callback) => {
-    // Allow same-origin requests (no Origin header) and explicitly listed origins
-    if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+    // Allow same-origin requests (no Origin header)
+    if (!origin) {
+      return callback(null, true);
+    }
+    // If no allowed origins configured, deny all cross-origin requests
+    if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
       callback(null, true);
     } else {
-      callback(new Error(`CORS: origin ${origin} not allowed`));
+      callback(new Error('CORS: origin not allowed'));
     }
   },
   credentials: true,

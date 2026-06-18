@@ -234,14 +234,18 @@ export class QueryOrchestrator {
       const userEmail = userRecord.length > 0 ? userRecord[0].username : '';
 
       // Fallback: if user has no direct company memberships,
-      // derive company from their email domain (covers SSO-created users)
+      // derive company from their email domain — but ONLY if the user was
+      // explicitly provisioned in domain_users (prevents email domain spoofing)
       if (companyIds.length === 0 && userEmail) {
-        const emailDomain = userEmail.split('@')[1];
-        if (emailDomain) {
-          const allDomainsForFallback = await storage.getAllDomains();
-          const userDomainByEmail = allDomainsForFallback.find(d => d.name === emailDomain);
-          if (userDomainByEmail?.companyId) {
-            companyIds.push(userDomainByEmail.companyId);
+        const provisionedDomainUser = await storage.getDomainUserByEmail(userEmail);
+        if (provisionedDomainUser) {
+          const emailDomain = userEmail.split('@')[1];
+          if (emailDomain) {
+            const allDomainsForFallback = await storage.getAllDomains();
+            const userDomainByEmail = allDomainsForFallback.find(d => d.name === emailDomain);
+            if (userDomainByEmail?.companyId) {
+              companyIds.push(userDomainByEmail.companyId);
+            }
           }
         }
       }

@@ -129,7 +129,7 @@ const upload = multer({
     },
   }),
   limits: {
-    fileSize: 2000 * 1024 * 1024, // 2GB limit for large financial files
+    fileSize: 100 * 1024 * 1024, // 100MB limit
   },
   fileFilter: (req, file, cb) => {
     console.log(
@@ -329,7 +329,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!domain) return res.json({ authMethod: 'otp' });
       res.json({ authMethod: domain.authMethod || 'otp' });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -766,7 +766,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/chats", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
 
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
@@ -781,7 +781,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/chats/:id", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
 
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
@@ -806,7 +806,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/chats", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
 
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
@@ -846,14 +846,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .status(400)
         .json({
           error: "Invalid chat data",
-          details: error instanceof Error ? error.message : String(error),
         });
     }
   });
 
   app.patch("/api/chats/:id", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
 
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
@@ -888,7 +887,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/chats/:id", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
 
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
@@ -915,7 +914,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/chats/:chatId/messages", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
 
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
@@ -941,7 +940,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/chats/:chatId/messages", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
 
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
@@ -1075,7 +1074,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // SSE Streaming endpoint for real-time AI responses (like ChatGPT)
   app.post("/api/chats/:chatId/messages/stream", async (req, res) => {
-    const userId = req.headers["x-user-id"] as string;
+    const userId = (req.session?.userId ?? "");
 
     if (!userId) {
       return res.status(401).json({ error: "Unauthorized - please sign in" });
@@ -1328,7 +1327,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Chat-Document Association Routes
   app.get("/api/chats/:chatId/documents", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -1342,7 +1341,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/chats/:chatId/has-messages", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -1362,7 +1361,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/chats/:chatId/documents", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -1445,7 +1444,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/documents", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -1459,7 +1458,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/vault/stats", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -1474,7 +1473,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/documents", upload.single("file"), async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -1508,14 +1507,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .status(400)
         .json({
           error: "Failed to upload document",
-          details: error instanceof Error ? error.message : String(error),
         });
     }
   });
 
   app.post("/api/documents/import-from-url", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -1801,14 +1799,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       console.error("Import from URL error:", error);
       res.status(400).json({
         error: "Failed to import document",
-        details: error instanceof Error ? error.message : String(error),
       });
     }
   });
 
   app.get("/api/documents/:id/download", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -1842,7 +1839,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/documents/:id", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -1878,7 +1875,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Data Sources Management Routes
   app.get("/api/sources", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -1899,7 +1896,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/sources/google-search", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -1941,7 +1938,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/chats/:chatId/sources", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2012,7 +2009,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/documents/:id/process", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2050,7 +2047,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/documents/:id/status", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2080,7 +2077,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/documents/:id/sessions", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2107,7 +2104,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/rag/analyze", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2127,7 +2124,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/search", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2147,7 +2144,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/boards", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2161,7 +2158,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/boards/:id", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2185,7 +2182,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/boards", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2204,7 +2201,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/boards/:id", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2238,7 +2235,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/board-templates", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2253,7 +2250,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.put("/api/board-templates/:id", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2274,7 +2271,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/board-templates/:id", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2289,7 +2286,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/templates/:id/use", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2337,7 +2334,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/boards/:id/threads", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2356,7 +2353,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/boards/:id/threads", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2379,7 +2376,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/boards/:id/threads/:chatId", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2398,7 +2395,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/boards/:id/documents", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2417,7 +2414,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/boards/:id/documents", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2440,7 +2437,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/boards/:id/documents/:documentId", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2459,7 +2456,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/boards/:id/data-sources", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2478,7 +2475,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/boards/:id/data-sources", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2500,7 +2497,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.patch("/api/boards/:id/data-sources/:sourceId", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2525,7 +2522,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/boards/:id/data-sources/:sourceId", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2544,7 +2541,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/boards/:id/data-sources/reorder", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2593,7 +2590,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     async (req, res) => {
       try {
         const adminCompanyId = (req as any).adminCompanyId;
-        const userId = req.headers["x-user-id"] as string;
+        const userId = (req.session?.userId ?? "");
         const files = req.files as Express.Multer.File[];
 
         if (req.params.companyId !== adminCompanyId) {
@@ -2752,7 +2749,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/user/settings", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2776,7 +2773,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.patch("/api/user/settings", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2801,7 +2798,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get available data sources for standard users (display names only, no config)
   app.get("/api/user/data-sources", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2852,7 +2849,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Update user's data source preferences (which connectors are enabled for their AI sessions)
   app.patch("/api/user/data-sources/preferences", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2902,7 +2899,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get user's accessible cubes with saved preferences
   app.get("/api/user/accessible-cubes", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -2960,7 +2957,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Update user's cube preferences (which cubes to include in queries)
   app.patch("/api/user/cube-preferences", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -3009,7 +3006,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/companies", async (req, res) => {
     try {
-      const userId = req.headers["x-user-id"] as string;
+      const userId = (req.session?.userId ?? "");
       if (!userId) {
         return res.status(401).json({ error: "Unauthorized - please sign in" });
       }
@@ -3067,7 +3064,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const invitations = await invitationService.getPendingInvitations();
       res.json(invitations);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3157,7 +3154,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const users = await storage.getAllUsers();
       res.json(users);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3220,7 +3217,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       console.error("Manual Anaplan sync error:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3249,7 +3246,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({ logs });
     } catch (error: any) {
       console.error("Error fetching Anaplan logs:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3278,7 +3275,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       console.error("Error fetching Anaplan status:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3309,7 +3306,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(config);
     } catch (error: any) {
       console.error("Error fetching scheduler config:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3355,7 +3352,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       console.error("Error updating scheduler config:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3394,7 +3391,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({ versions });
     } catch (error: any) {
       console.error("Error fetching version history:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3439,7 +3436,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(domainsWithCounts);
     } catch (error: any) {
       console.error("Error fetching domains:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3548,7 +3545,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(domain);
     } catch (error: any) {
       console.error("Error creating domain:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3646,7 +3643,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(safeResponse);
       } catch (error: any) {
         console.error("Error updating domain:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -3668,7 +3665,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error deleting domain:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -3690,7 +3687,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(users);
       } catch (error: any) {
         console.error("Error fetching domain users:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -3759,7 +3756,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       } catch (error: any) {
         console.error("Error fetching domain:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -3788,7 +3785,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(users);
     } catch (error: any) {
       console.error("Error fetching domain users:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3886,7 +3883,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(domainUser);
     } catch (error: any) {
       console.error("Error creating domain user:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -3936,7 +3933,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(updatedUser);
       } catch (error: any) {
         console.error("Error updating domain user:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -3969,7 +3966,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error deleting domain user:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4007,7 +4004,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(documents);
       } catch (error: any) {
         console.error("Error fetching domain enterprise documents:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4156,7 +4153,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.status(201).json({ documents, job_id: jobId });
       } catch (error: any) {
         console.error("Error uploading domain enterprise documents:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4218,7 +4215,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(data);
       } catch (error: any) {
         console.error("Error processing domain enterprise document:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4276,7 +4273,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.send(fileBuffer);
       } catch (error: any) {
         console.error("Error downloading domain enterprise document:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4308,7 +4305,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error deleting domain enterprise document:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4358,7 +4355,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json({ success: true, deletedCount, factDataDeleted });
       } catch (error: any) {
         console.error("Error deleting cube documents:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4417,7 +4414,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(updatedDoc);
       } catch (error: any) {
         console.error("Error updating document cube assignment:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4508,7 +4505,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json({ versions });
       } catch (error: any) {
         console.error("Error fetching document versions:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4560,7 +4557,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(config);
       } catch (error: any) {
         console.error("Error fetching domain scheduler config:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4620,7 +4617,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(config);
       } catch (error: any) {
         console.error("Error updating domain scheduler config:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4674,7 +4671,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       } catch (error: any) {
         console.error("Domain Anaplan sync error:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4716,7 +4713,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       } catch (error: any) {
         console.error("Error fetching domain Anaplan status:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4758,7 +4755,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json({ logs });
       } catch (error: any) {
         console.error("Error fetching domain Anaplan logs:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4778,7 +4775,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json({ available: availableTypes, all: allTypes });
       } catch (error: any) {
         console.error("Error fetching connector types:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4832,7 +4829,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(safeConnectors);
       } catch (error: any) {
         console.error("Error fetching domain connectors:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4882,7 +4879,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       } catch (error: any) {
         console.error("Error fetching connector:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -4980,7 +4977,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       } catch (error: any) {
         console.error("Error creating connector:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -5077,7 +5074,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       } catch (error: any) {
         console.error("Error updating connector:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -5115,7 +5112,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error deleting connector:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -5168,7 +5165,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(result);
       } catch (error: any) {
         console.error("Error testing connector:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -5224,7 +5221,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       } catch (error: any) {
         console.error("Error toggling connector:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -5349,7 +5346,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       } catch (error: any) {
         console.error("Error updating connector schedule:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -5703,7 +5700,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       } catch (error: any) {
         console.error("Error syncing connector:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -5731,7 +5728,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(admins);
     } catch (error: any) {
       console.error("Error fetching domain admins:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -6384,7 +6381,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
     } catch (error: any) {
       console.error("Error in kiosk chat:", error);
       if (!res.headersSent) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       } else {
         res.end();
       }
@@ -6414,7 +6411,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
       res.json(faqDocs);
     } catch (error: any) {
       console.error("Error fetching kiosk FAQ documents:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -6542,7 +6539,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.status(201).json(faqDoc);
       } catch (error: any) {
         console.error("Error uploading kiosk FAQ document:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -6586,7 +6583,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error deleting kiosk FAQ document:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -6653,7 +6650,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
       res.json(cubesWithCounts);
     } catch (error: any) {
       console.error("Error fetching cubes:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -6707,7 +6704,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(safeCube);
       } catch (error: any) {
         console.error("Error fetching cube:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -6867,7 +6864,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
       res.status(201).json(cube);
     } catch (error: any) {
       console.error("Error creating cube:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -6983,7 +6980,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(updatedCube);
       } catch (error: any) {
         console.error("Error updating cube:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7038,7 +7035,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json({ success: true, deletedDocuments: documentCount });
       } catch (error: any) {
         console.error("Error deleting cube:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7073,7 +7070,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(accessList);
       } catch (error: any) {
         console.error("Error fetching cube access:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7141,7 +7138,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.status(201).json(access);
       } catch (error: any) {
         console.error("Error granting cube access:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7184,7 +7181,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(updatedAccess);
       } catch (error: any) {
         console.error("Error updating cube access:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7258,7 +7255,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json({ success: true, count: userEmails.length });
       } catch (error: any) {
         console.error("Error bulk updating cube access:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7293,7 +7290,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error revoking cube access:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7335,7 +7332,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         );
       } catch (error: any) {
         console.error("Error fetching cube metadata:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7389,7 +7386,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(metadata);
       } catch (error: any) {
         console.error("Error updating cube metadata:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7423,7 +7420,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error deleting cube metadata:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7468,7 +7465,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
       res.json(accessibleCubes);
     } catch (error: any) {
       console.error("Error fetching accessible cubes:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -7538,7 +7535,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         });
       } catch (error: any) {
         console.error("Error fetching cube business logic:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7586,7 +7583,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(result);
       } catch (error: any) {
         console.error("Error creating business term:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7612,7 +7609,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(result);
       } catch (error: any) {
         console.error("Error updating business term:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7627,7 +7624,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error deleting business term:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7681,7 +7678,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(result);
       } catch (error: any) {
         console.error("Error creating calculation rule:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7707,7 +7704,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(result);
       } catch (error: any) {
         console.error("Error updating calculation rule:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7724,7 +7721,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error deleting calculation rule:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7770,7 +7767,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(result);
       } catch (error: any) {
         console.error("Error creating filter rule:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7799,7 +7796,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(result);
       } catch (error: any) {
         console.error("Error updating filter rule:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7814,7 +7811,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error deleting filter rule:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7864,7 +7861,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(result);
       } catch (error: any) {
         console.error("Error creating query pattern:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7890,7 +7887,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(result);
       } catch (error: any) {
         console.error("Error updating query pattern:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7905,7 +7902,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error deleting query pattern:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7951,7 +7948,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(result);
       } catch (error: any) {
         console.error("Error creating column value:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7977,7 +7974,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json(result);
       } catch (error: any) {
         console.error("Error updating column value:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -7992,7 +7989,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json({ success: true });
       } catch (error: any) {
         console.error("Error deleting column value:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -8087,7 +8084,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         res.json({ success: true, ...results });
       } catch (error: any) {
         console.error("Error importing business logic:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -8245,7 +8242,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         });
       } catch (error: any) {
         console.error("Error seeding Bosch business logic:", error);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -8274,7 +8271,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
           .where(eq(cubeColumnRelationships.cubeId, cubeId));
         res.json(rows);
       } catch (error: any) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -8298,7 +8295,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         console.log(`[AUDIT] Column relationship created: ${fromColumn} → ${toColumn} for cube ${cube.name}`);
         res.json(result);
       } catch (error: any) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -8318,7 +8315,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         if (!result) return res.status(404).json({ error: "Relationship not found" });
         res.json(result);
       } catch (error: any) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -8332,7 +8329,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
         await db.delete(cubeColumnRelationships).where(eq(cubeColumnRelationships.id, id));
         res.json({ success: true });
       } catch (error: any) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -8387,7 +8384,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
 
         res.json({ dimensions, metrics, cubeId, cubeName: cube.name });
       } catch (error: any) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Internal server error' });
       }
     },
   );
@@ -8529,7 +8526,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
       res.status(response.status).json(data);
     } catch (error: any) {
       console.error("Semantic SQL proxy error:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -8572,7 +8569,7 @@ ${faqContext ? `FAQ KNOWLEDGE BASE:\n${faqContext}` : "No FAQ documentation is c
       res.status(response.status).json(data);
     } catch (error: any) {
       console.error("Schema config proxy error:", error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
