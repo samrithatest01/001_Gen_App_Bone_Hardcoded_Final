@@ -577,7 +577,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // NOTE: This is kept for backward compatibility. New users should be added via Super Admin domain management.
   const HARDCODED_OTP_ADMINS = [
     "nemkomatasma@nemko.com",
-    "matasmabosch@bosch.com",
     "customer@ledgerlm.ai",
     "boschmatasma@bosch.com",
   ];
@@ -6091,8 +6090,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     requestedDomainId: string,
   ): Promise<{ valid: boolean; domain?: any; error?: string }> {
     const userEmail = user.username?.toLowerCase() || "";
-    const isBoschEmail =
-      userEmail.includes("@in.bosch.com") || userEmail.includes("@bosch.com");
+    const isBoschEmail = userEmail.includes("@bosch.com");
 
     if (!isBoschEmail) {
       return { valid: false, error: "Kiosk is only available for Bosch users" };
@@ -6106,8 +6104,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     // Verify domain is a Bosch domain
     const domainName = domain.name?.toLowerCase() || "";
-    const isBoschDomain =
-      domainName.includes("bosch") || domainName.includes("in.bosch.com");
+    const isBoschDomain = domainName.includes("bosch");
     if (!isBoschDomain) {
       return { valid: false, error: "Access denied - not a Bosch domain" };
     }
@@ -6185,8 +6182,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Also verify user has Bosch domain access
       const userEmail = user.username?.toLowerCase() || "";
-      const isBoschEmail =
-        userEmail.includes("@in.bosch.com") || userEmail.includes("@bosch.com");
+      const isBoschEmail = userEmail.includes("@bosch.com");
       if (!isBoschEmail) {
         return res.status(403).json({ error: "Access denied" });
       }

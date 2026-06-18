@@ -422,7 +422,7 @@ export const schedulerConfig = pgTable("scheduler_config", {
 // Super Admin Domain Management tables
 export const domains = pgTable("domains", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull().unique(), // e.g., 'in.bosch.com', 'nemko.com', 'ledgerlm.ai'
+  name: text("name").notNull().unique(), // e.g., 'bosch.com', 'nemko.com', 'ledgerlm.ai'
   adminEmail: text("admin_email").notNull(), // Primary domain admin email (first admin)
   companyId: varchar("company_id").references(() => companies.id, { onDelete: 'set null' }), // Link domain to company for enterprise data isolation
   userQuota: integer("user_quota").default(50), // Maximum number of users that can be invited to this domain

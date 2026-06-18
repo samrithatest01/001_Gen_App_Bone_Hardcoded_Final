@@ -53,7 +53,6 @@ export default function Boards() {
   });
 
   const isBoschDomain = domainInfo?.domain?.name?.toLowerCase().includes('bosch') || 
-                        currentUser?.username?.toLowerCase().includes('@in.bosch.com') ||
                         currentUser?.username?.toLowerCase().includes('@bosch.com');
 
   const { data: templates = [], isLoading: templatesLoading } = useQuery<

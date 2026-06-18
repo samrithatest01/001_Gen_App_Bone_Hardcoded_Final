@@ -144,8 +144,7 @@ export function AppSidebar() {
   const isSuperAdmin = currentUser?.username?.toLowerCase() === 'customer@ledgerlm.ai';
   const isDomainAdmin = domainInfo?.isSuperAdmin || !!domainInfo?.domain;
   const hasAdminAccess = currentUser?.role === 'admin' || isDomainAdmin || isSuperAdmin;
-  const isBoschUser = currentUser?.username?.toLowerCase().endsWith('@in.bosch.com') || 
-                      currentUser?.username?.toLowerCase().endsWith('@bosch.com');
+  const isBoschUser = currentUser?.username?.toLowerCase().endsWith('@bosch.com');
 
   const displayName = currentUser?.displayName || "User";
   const username = currentUser?.username || "";

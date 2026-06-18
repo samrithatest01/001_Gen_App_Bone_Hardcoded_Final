@@ -564,8 +564,8 @@ export default function SemanticSqlTest() {
       <HierarchyConfigDialog
         open={hierarchyConfigOpen}
         onOpenChange={setHierarchyConfigOpen}
-        domainId="in.bosch.com"
-        domainName="Bosch India"
+        domainId="bosch.com"
+        domainName="Bosch"
       />
     </div>
   );

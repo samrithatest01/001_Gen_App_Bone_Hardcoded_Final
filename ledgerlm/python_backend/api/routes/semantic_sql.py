@@ -26,7 +26,7 @@ class SemanticQueryRequest(BaseModel):
     cube_id: str
     user_id: str
     cube_metadata: Optional[Dict[str, Any]] = None
-    domain: Optional[str] = None  # For multi-tenant routing (e.g., 'nemko.com', 'in.bosch.com')
+    domain: Optional[str] = None  # For multi-tenant routing (e.g., 'nemko.com', 'bosch.com')
 
 
 class QueryIntentResponse(BaseModel):
@@ -60,7 +60,7 @@ class IngestionResponse(BaseModel):
 class StructuredQueryRequest(BaseModel):
     cube_id: str
     structured_query: Dict[str, Any]
-    domain: Optional[str] = None  # For multi-tenant routing (e.g., 'nemko.com', 'in.bosch.com')
+    domain: Optional[str] = None  # For multi-tenant routing (e.g., 'nemko.com', 'bosch.com')
 
 
 class TimeFilter(BaseModel):

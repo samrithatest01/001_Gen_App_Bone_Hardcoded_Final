@@ -652,7 +652,7 @@ METRIC_IDS = list(METRIC_CATALOG.keys())
 COMPANY_CONFIG = {
     'bosch': {
         'company_id': '1a548be5-b6bf-45df-8a11-678c7ca1c311',
-        'domains': ['in.bosch.com', 'bosch.com'],
+        'domains': ['bosch.com'],
         'cube_id': 'a979dfa9-16d9-418b-a4c3-db3f75831a00',
         'plan_data_table': 'cube_plan_data',
         'fact_data_table': 'cube_fact_data',
@@ -13449,7 +13449,7 @@ Return a JSON object with:
             intent: Structured query intent
             cube_id: Cube ID for filtering
             domain_id: Domain ID (for logging)
-            domain: Domain name (e.g., 'in.bosch.com', 'nemko.com') for multi-tenant routing
+            domain: Domain name (e.g., 'bosch.com', 'nemko.com') for multi-tenant routing
         """
         try:
             # Check if this is a Nemko domain - route to Nemko-specific tables

@@ -43,9 +43,9 @@ export async function seedDatabase() {
   }).returning();
 
   const [boschCompany] = await db.insert(companies).values({
-    name: "in.bosch.com",
-    slug: "in-bosch-com",
-    description: "Bosch India - Engineering and Technology Company",
+    name: "Bosch",
+    slug: "bosch",
+    description: "Bosch - Engineering and Technology Company",
   }).returning();
 
   // Create users
@@ -64,9 +64,9 @@ export async function seedDatabase() {
   }).returning();
 
   const [boschAdmin] = await db.insert(users).values({
-    username: "boschmatasma@in.bosch.com",
+    username: "boschmatasma@bosch.com",
     password: hashedPassword,
-    displayName: "Bosch India Admin",
+    displayName: "Bosch Admin",
     role: "admin",
   }).returning();
 
@@ -142,8 +142,8 @@ export async function seedDatabase() {
   }
 
   console.log('✅ Multi-tenant database seeded successfully!');
-  console.log('   🏢 Companies: Nemko, LedgerLM, in.bosch.com');
-  console.log('   👤 Admins: nemkomatasma@nemko.com, customer@ledgerlm.ai (Super Admin), boschmatasma@in.bosch.com');
+  console.log('   🏢 Companies: Nemko, LedgerLM, Bosch');
+  console.log('   👤 Admins: nemkomatasma@nemko.com, customer@ledgerlm.ai (Super Admin), boschmatasma@bosch.com');
   console.log('   👥 Users: john.smith@example.com (Nemko member)');
 
   // Seed board templates
@@ -444,33 +444,33 @@ async function seedDomains(
     console.log('✅ Created domain admin: nemkomatasma@nemko.com (OTP: 123456)');
   }
   
-  // Seed in.bosch.com domain
+  // Seed bosch.com domain
   const existingBoschDomain = await db.query.domains.findFirst({
-    where: (d, { eq }) => eq(d.name, 'in.bosch.com')
+    where: (d, { eq }) => eq(d.name, 'bosch.com')
   });
   
   if (existingBoschDomain) {
-    console.log('✅ in.bosch.com domain already exists');
+    console.log('✅ bosch.com domain already exists');
   } else {
     const [boschDomain] = await db.insert(domains).values({
-      name: 'in.bosch.com',
-      adminEmail: 'boschmatasma@in.bosch.com',
+      name: 'bosch.com',
+      adminEmail: 'boschmatasma@bosch.com',
       companyId: boschCompanyId,
       userQuota: 100,
       createdBy: boschAdminId,
     }).returning();
     
-    console.log('✅ Created domain: in.bosch.com');
+    console.log('✅ Created domain: bosch.com');
     
     await db.insert(domainUsers).values({
       domainId: boschDomain.id,
-      email: 'boschmatasma@in.bosch.com',
+      email: 'boschmatasma@bosch.com',
       role: 'admin',
-      hardcodedOtp: '123456', // Default OTP for testing
+      hardcodedOtp: '123456',
       invitedBy: boschAdminId,
     });
     
-    console.log('✅ Created domain admin: boschmatasma@in.bosch.com (OTP: 123456)');
+    console.log('✅ Created domain admin: boschmatasma@bosch.com (OTP: 123456)');
   }
   
   console.log('✨ Domains seeded');
@@ -483,9 +483,9 @@ async function seedDomainsIfNeeded() {
     where: (c, { eq }) => eq(c.slug, 'nemko')
   });
   
-  // Look up in.bosch.com company
+  // Look up Bosch company
   const boschCompany = await db.query.companies.findFirst({
-    where: (c, { eq }) => eq(c.slug, 'in-bosch-com')
+    where: (c, { eq }) => eq(c.slug, 'bosch')
   });
   
   // Look up LedgerLM company
@@ -500,7 +500,7 @@ async function seedDomainsIfNeeded() {
   
   // Look up Bosch admin
   const boschAdmin = await db.query.users.findFirst({
-    where: (u, { eq }) => eq(u.username, 'boschmatasma@in.bosch.com')
+    where: (u, { eq }) => eq(u.username, 'boschmatasma@bosch.com')
   });
   
   // Look up LedgerLM admin (super admin)
@@ -513,7 +513,7 @@ async function seedDomainsIfNeeded() {
   }
   
   if (!boschCompany || !boschAdmin) {
-    console.log('⚠️ Bosch company or admin not found, skipping Bosch domain seed');
+    console.log('⚠️ Bosch company or admin not found, skipping bosch.com domain seed');
   }
   
   if (!ledgerlmCompany || !ledgerlmAdmin) {
@@ -563,7 +563,7 @@ export async function seedBoschBusinessLogic() {
   
   // Find Bosch domain
   const boschDomain = await db.query.domains.findFirst({
-    where: (d, { eq }) => eq(d.name, 'in.bosch.com')
+    where: (d, { eq }) => eq(d.name, 'bosch.com')
   });
   
   if (!boschDomain) {

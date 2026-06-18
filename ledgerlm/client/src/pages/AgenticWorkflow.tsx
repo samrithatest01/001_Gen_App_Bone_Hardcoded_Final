@@ -22,8 +22,7 @@ export default function AgenticWorkflow() {
     enabled: !!currentUser,
   });
   
-  const isBoschUser = currentUser?.username?.toLowerCase().endsWith('@in.bosch.com') || 
-                      currentUser?.username?.toLowerCase().endsWith('@bosch.com');
+  const isBoschUser = currentUser?.username?.toLowerCase().endsWith('@bosch.com');
   
   const domainId = domainInfo?.domain?.id || '';
 

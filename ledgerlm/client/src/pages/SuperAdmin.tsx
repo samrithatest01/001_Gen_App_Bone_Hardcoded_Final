@@ -323,7 +323,7 @@ export default function SuperAdmin() {
                     <Label htmlFor="domain-name">Domain Name</Label>
                     <Input
                       id="domain-name"
-                      placeholder="e.g., in.bosch.com"
+                      placeholder="e.g., bosch.com"
                       value={newDomain.name}
                       onChange={(e) => setNewDomain({ ...newDomain, name: e.target.value })}
                       required
@@ -335,7 +335,7 @@ export default function SuperAdmin() {
                     <Input
                       id="admin-email"
                       type="email"
-                      placeholder="admin@in.bosch.com"
+                      placeholder="admin@bosch.com"
                       value={newDomain.adminEmail}
                       onChange={(e) => setNewDomain({ ...newDomain, adminEmail: e.target.value })}
                       required
@@ -499,7 +499,7 @@ export default function SuperAdmin() {
                         <Input
                           id="email-smtp-user"
                           type="email"
-                          placeholder={newDomain.emailProvider === 'microsoft' ? 'noreply@in.bosch.com' : 'noreply@yourdomain.com'}
+                          placeholder={newDomain.emailProvider === 'microsoft' ? 'noreply@bosch.com' : 'noreply@yourdomain.com'}
                           value={newDomain.emailSmtpUser}
                           onChange={(e) => setNewDomain({ ...newDomain, emailSmtpUser: e.target.value })}
                           data-testid="input-email-smtp-user"
@@ -533,7 +533,7 @@ export default function SuperAdmin() {
                         <Input
                           id="email-from-address"
                           type="email"
-                          placeholder="noreply@in.bosch.com"
+                          placeholder="noreply@bosch.com"
                           value={newDomain.emailFromAddress}
                           onChange={(e) => setNewDomain({ ...newDomain, emailFromAddress: e.target.value })}
                           data-testid="input-email-from-address"
@@ -953,7 +953,7 @@ export default function SuperAdmin() {
                   <Input
                     id="edit-email-smtp-user"
                     type="email"
-                    placeholder={editDomain.emailProvider === 'microsoft' ? 'noreply@in.bosch.com' : 'noreply@yourdomain.com'}
+                    placeholder={editDomain.emailProvider === 'microsoft' ? 'noreply@bosch.com' : 'noreply@yourdomain.com'}
                     value={editDomain.emailSmtpUser}
                     onChange={(e) => setEditDomain({ ...editDomain, emailSmtpUser: e.target.value })}
                     data-testid="input-edit-email-smtp-user"
@@ -992,7 +992,7 @@ export default function SuperAdmin() {
                   <Input
                     id="edit-email-from-address"
                     type="email"
-                    placeholder="noreply@in.bosch.com"
+                    placeholder="noreply@bosch.com"
                     value={editDomain.emailFromAddress}
                     onChange={(e) => setEditDomain({ ...editDomain, emailFromAddress: e.target.value })}
                     data-testid="input-edit-email-from-address"
