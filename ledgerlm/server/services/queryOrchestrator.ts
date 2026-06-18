@@ -233,6 +233,19 @@ export class QueryOrchestrator {
       
       const userEmail = userRecord.length > 0 ? userRecord[0].username : '';
 
+      // Fallback: if user has no direct company memberships,
+      // derive company from their email domain (covers SSO-created users)
+      if (companyIds.length === 0 && userEmail) {
+        const emailDomain = userEmail.split('@')[1];
+        if (emailDomain) {
+          const allDomainsForFallback = await storage.getAllDomains();
+          const userDomainByEmail = allDomainsForFallback.find(d => d.name === emailDomain);
+          if (userDomainByEmail?.companyId) {
+            companyIds.push(userDomainByEmail.companyId);
+          }
+        }
+      }
+
       // Get accessible cube IDs for the user, filtered by their preferences
       let accessibleCubeIds: string[] = [];
       const cubeMetadataMap: Record<string, { entities: string[]; metrics: string[]; periods: string[] }> = {};
