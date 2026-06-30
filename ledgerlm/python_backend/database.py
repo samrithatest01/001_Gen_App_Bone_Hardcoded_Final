@@ -76,12 +76,16 @@ def store_document_chunks(document_id: str, chunks: List[Dict[str, Any]]) -> Lis
         cur.close()
         conn.close()
 
-def store_vector_embeddings(chunk_ids: List[str], embeddings: List[List[float]], model_name: str = "mxbai-embed-large") -> bool:
+def store_vector_embeddings(chunk_ids: List[str], embeddings: List[List[float]], model_name: str = None, use_azure: bool = False) -> bool:
     """
-    Store vector embeddings for multiple chunks using native pgvector format
-    Optimized for batch insertion
-    Returns True if successful
+    Store vector embeddings for multiple chunks using native pgvector format.
+    When use_azure=True, stores 3072-dim vectors in embedding_3072 column.
+    Otherwise stores 1024-dim vectors in the standard embedding column.
     """
+    col = "embedding_3072" if use_azure else "embedding"
+    if model_name is None:
+        model_name = "text-embedding-3-large" if use_azure else "mxbai-embed-large"
+
     conn = get_db_connection()
     cur = conn.cursor()
     
@@ -108,9 +112,9 @@ def store_vector_embeddings(chunk_ids: List[str], embeddings: List[List[float]],
                 logger.error(f"Failed to convert embedding at index {idx} to string. Type: {type(embedding)}, Value: {str(embedding)[:100]}")
                 raise TypeError(f"Cannot iterate over embedding at index {idx}: {te}")
             
-            cur.execute("""
+            cur.execute(f"""
                 INSERT INTO document_embeddings 
-                (chunk_id, embedding, model_name)
+                (chunk_id, {col}, model_name)
                 VALUES (%s, %s::vector, %s)
                 RETURNING id
             """, (chunk_id, vector_str, model_name))
@@ -127,11 +131,14 @@ def store_vector_embeddings(chunk_ids: List[str], embeddings: List[List[float]],
         cur.close()
         conn.close()
 
-def search_similar_chunks(query_embedding: List[float], document_ids: Optional[List[str]] = None, top_k: int = 5) -> List[Dict[str, Any]]:
+def search_similar_chunks(query_embedding: List[float], document_ids: Optional[List[str]] = None, top_k: int = 5, use_azure: bool = False) -> List[Dict[str, Any]]:
     """
-    Search for similar chunks using native pgvector cosine similarity with HNSW index
-    This is 10-100x faster than computing similarity in Python
+    Search for similar chunks using native pgvector cosine similarity with HNSW index.
+    When use_azure=True, searches the embedding_3072 column (3072-dim Azure vectors).
+    Otherwise searches the standard embedding column (1024-dim Ollama vectors).
     """
+    col = "embedding_3072" if use_azure else "embedding"
+
     conn = get_db_connection()
     cur = conn.cursor(cursor_factory=RealDictCursor)
     
@@ -147,7 +154,7 @@ def search_similar_chunks(query_embedding: List[float], document_ids: Optional[L
             logger.info("No document IDs provided - returning empty results (not searching all documents)")
             return []
         
-        base_query = """
+        base_query = f"""
             SELECT 
                 dc.id,
                 dc.document_id,
@@ -155,11 +162,11 @@ def search_similar_chunks(query_embedding: List[float], document_ids: Optional[L
                 dc.chunk_index,
                 dc.metadata,
                 d.name as document_name,
-                1 - (de.embedding <=> %s::vector) as similarity
+                1 - (de.{col} <=> %s::vector) as similarity
             FROM document_chunks dc
             JOIN document_embeddings de ON dc.id = de.chunk_id
             JOIN documents d ON dc.document_id = d.id
-            WHERE 1=1
+            WHERE de.{col} IS NOT NULL
         """
         
         params = [vector_str]
@@ -169,8 +176,8 @@ def search_similar_chunks(query_embedding: List[float], document_ids: Optional[L
             base_query += f" AND dc.document_id IN ({placeholders})"
             params.extend(document_ids)
         
-        base_query += """
-            ORDER BY de.embedding <=> %s::vector
+        base_query += f"""
+            ORDER BY de.{col} <=> %s::vector
             LIMIT %s
         """
         params.extend([vector_str, top_k])

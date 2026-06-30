@@ -30,6 +30,7 @@ from pydantic import BaseModel
 
 class ProcessDocumentRequest(BaseModel):
     file_path: str
+    ai_config: Optional[dict] = None
 
 @router.post("/process/{document_id}")
 async def process_document_endpoint(
@@ -51,7 +52,8 @@ async def process_document_endpoint(
         background_tasks.add_task(
             process_document_background,
             document_id,
-            request.file_path
+            request.file_path,
+            request.ai_config,
         )
         
         return {
@@ -65,7 +67,7 @@ async def process_document_endpoint(
         update_processing_status(document_id, 'failed', error_message=str(e))
         raise HTTPException(status_code=500, detail=str(e))
 
-async def process_document_background(document_id: str, file_path: str):
+async def process_document_background(document_id: str, file_path: str, ai_config: dict = None):
     """Background task for document processing"""
     try:
         import sys
@@ -76,6 +78,10 @@ async def process_document_background(document_id: str, file_path: str):
         from services.company_extractor import CompanyExtractor
         from services.vector_store import chunk_text, get_embeddings
         from database import store_document_chunks, store_vector_embeddings
+        from config import get_default_ai_config
+
+        # Use passed ai_config, or fall back to global Azure env vars, or Ollama
+        effective_ai_config = ai_config or get_default_ai_config()
         
         logger.info(f"Processing document {document_id}")
         
@@ -122,7 +128,7 @@ async def process_document_background(document_id: str, file_path: str):
         elif isinstance(processed_data, list):
             full_text = '\n\n'.join([item.get('text', '') for item in processed_data if isinstance(item, dict)])
         
-        company_info = extractor.extract_company_name(full_text, filename)
+        company_info = extractor.extract_company_name(full_text, filename, ai_config=effective_ai_config)
         company_name = company_info.get('primary_company')
         
         # Chunk the text
@@ -140,12 +146,15 @@ async def process_document_background(document_id: str, file_path: str):
             company_name=company_name
         )
         
-        # Generate and store embeddings
+        # Generate and store embeddings (Azure 3072-dim or Ollama 1024-dim depending on config)
         texts = [chunk['text'] for chunk in chunks]
-        embeddings, _ = get_embeddings(texts)  # Ignore processed chunks for non-enterprise documents
-        
-        # Store all embeddings at once (batch operation)
-        store_vector_embeddings(chunk_ids, embeddings)
+        embeddings, _ = get_embeddings(texts, ai_config=effective_ai_config)
+        use_azure = (
+            effective_ai_config is not None
+            and effective_ai_config.get("provider") == "azure_openai"
+            and effective_ai_config.get("embedding_model")
+        )
+        store_vector_embeddings(chunk_ids, embeddings, use_azure=use_azure)
         
         # Mark as completed with final status
         update_processing_status(

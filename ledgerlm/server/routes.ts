@@ -1374,6 +1374,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Chat not found" });
       }
 
+      // Look up domain AI config so Python uses the right embedding provider
+      let vaultAiConfig: Record<string, string> | null = null;
+      try {
+        const currentUser = await storage.getUser(userId);
+        if (currentUser?.username) {
+          const domainUser = await storage.getDomainUserByEmail(currentUser.username);
+          if (domainUser?.domainId) {
+            const domain = await storage.getDomain(domainUser.domainId);
+            if (domain?.aiProvider === 'azure_openai' && domain.aiEndpoint && domain.aiApiKey) {
+              vaultAiConfig = {
+                provider: 'azure_openai',
+                endpoint: domain.aiEndpoint,
+                api_key: decryptValue(domain.aiApiKey),
+                chat_model: domain.aiChatModel || '',
+                chat_api_version: domain.aiChatApiVersion || '2024-12-01-preview',
+                embedding_model: domain.aiEmbeddingModel || '',
+                embedding_api_version: domain.aiEmbeddingApiVersion || '2024-02-01',
+              };
+            }
+          }
+        }
+      } catch (_) { /* fallback to Python's get_default_ai_config() */ }
+
       // Handle bulk replacement (new behavior)
       if (documentIds !== undefined) {
         if (!Array.isArray(documentIds)) {
@@ -1395,7 +1418,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             fetch(`http://localhost:8000/api/v2/documents/process/${docId}`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ file_path: document.filePath }),
+              body: JSON.stringify({ file_path: document.filePath, ai_config: vaultAiConfig }),
             }).catch((err) =>
               console.error(
                 `Failed to trigger processing for document ${docId}:`,
@@ -1426,7 +1449,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         fetch(`http://localhost:8000/api/v2/documents/process/${documentId}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ file_path: document.filePath }),
+          body: JSON.stringify({ file_path: document.filePath, ai_config: vaultAiConfig }),
         }).catch((err) =>
           console.error(
             `Failed to trigger processing for document ${documentId}:`,
@@ -2028,12 +2051,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const filePath = path.join(uploadDir, document.filePath);
 
+      // Look up user's domain AI config so Python embeds with the right provider
+      let processAiConfig: Record<string, string> | null = null;
+      try {
+        const currentUser = await storage.getUser(userId);
+        if (currentUser?.username) {
+          const domainUser = await storage.getDomainUserByEmail(currentUser.username);
+          if (domainUser?.domainId) {
+            const domain = await storage.getDomain(domainUser.domainId);
+            if (domain?.aiProvider === 'azure_openai' && domain.aiEndpoint && domain.aiApiKey) {
+              processAiConfig = {
+                provider: 'azure_openai',
+                endpoint: domain.aiEndpoint,
+                api_key: decryptValue(domain.aiApiKey),
+                chat_model: domain.aiChatModel || '',
+                chat_api_version: domain.aiChatApiVersion || '2024-12-01-preview',
+                embedding_model: domain.aiEmbeddingModel || '',
+                embedding_api_version: domain.aiEmbeddingApiVersion || '2024-02-01',
+              };
+            }
+          }
+        }
+      } catch (_) { /* fallback to Python's get_default_ai_config() */ }
+
       const response = await fetch(
         `${PYTHON_API_URL}/api/v2/documents/process/${req.params.id}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ file_path: filePath }),
+          body: JSON.stringify({ file_path: filePath, ai_config: processAiConfig }),
         },
       );
 

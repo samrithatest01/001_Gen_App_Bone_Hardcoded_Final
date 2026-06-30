@@ -305,13 +305,20 @@ async def rag_query(request: RAGRequest):
         
         conn = get_db_connection()
         cursor = conn.cursor()
-        # Personal docs always use Ollama 1024-dim embeddings (no Azure for chat-attached docs)
-        personal_query_embedding = query_embedding
-        if request.ai_config and request.ai_config.get("provider") == "azure_openai":
-            # Personal docs were embedded with Ollama, so re-embed query with Ollama for personal doc search
-            ollama_embeddings, _ = get_embeddings([request.query], ai_config=None)
-            personal_query_embedding = ollama_embeddings[0]
-        personal_chunks = search_similar_chunks(personal_query_embedding, document_ids=request.document_ids, top_k=5)
+        # Personal docs use the same embedding provider as the configured ai_config.
+        # If Azure is active, new docs are stored in embedding_3072; search that column.
+        # If no Azure config, fall back to Ollama 1024-dim embedding column.
+        use_azure_personal = bool(
+            request.ai_config
+            and request.ai_config.get("provider") == "azure_openai"
+            and request.ai_config.get("embedding_model")
+        )
+        personal_chunks = search_similar_chunks(
+            query_embedding,
+            document_ids=request.document_ids,
+            top_k=5,
+            use_azure=use_azure_personal,
+        )
         enterprise_chunks = get_enterprise_chunks(query_embedding, request, cursor, top_k=40)
         cursor.close()
         conn.close()

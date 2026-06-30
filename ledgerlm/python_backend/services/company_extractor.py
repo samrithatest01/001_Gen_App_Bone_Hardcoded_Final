@@ -10,22 +10,42 @@ from typing import Dict, List, Optional, Tuple, Any
 import requests
 from config import settings
 
-def get_ai_completion(prompt: str):
-    base_url = settings.OLLAMA_BASE_URL.replace("/v1", "").rstrip("/")
-    response = requests.post(
-        f"{base_url}/generate",
-        json={
-            "model": settings.OLLAMA_CHAT_MODEL,
-            "prompt": prompt,
-            "stream": False
-        },
-        headers={
-            "x-api-key": settings.OLLAMA_API_KEY
-        },
-        verify=False
+def get_ai_completion(prompt: str, ai_config: dict = None) -> str:
+    """Call LLM for completion. Uses Azure OpenAI when configured, falls back to Ollama."""
+    from config import get_default_ai_config
+    effective = ai_config or get_default_ai_config()
+    use_azure = (
+        effective is not None
+        and effective.get("provider") == "azure_openai"
+        and effective.get("endpoint")
+        and effective.get("api_key")
+        and effective.get("chat_model")
     )
-    response.raise_for_status()
-    return response.json().get("response", "")
+    if use_azure:
+        endpoint = effective["endpoint"].rstrip("/")
+        api_key = effective["api_key"]
+        deployment = effective["chat_model"]
+        api_version = effective.get("chat_api_version", "2024-12-01-preview")
+        url = f"{endpoint}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
+        response = requests.post(
+            url,
+            json={"messages": [{"role": "user", "content": prompt}], "max_completion_tokens": 256},
+            headers={"Content-Type": "application/json", "api-key": api_key},
+            timeout=30,
+            verify=True,
+        )
+        response.raise_for_status()
+        return response.json()["choices"][0]["message"]["content"].strip()
+    else:
+        base_url = settings.OLLAMA_BASE_URL.replace("/v1", "").rstrip("/")
+        response = requests.post(
+            f"{base_url}/generate",
+            json={"model": settings.OLLAMA_CHAT_MODEL, "prompt": prompt, "stream": False},
+            headers={"x-api-key": settings.OLLAMA_API_KEY},
+            verify=False,
+        )
+        response.raise_for_status()
+        return response.json().get("response", "")
 import os
 
 # Configure logging
@@ -64,7 +84,7 @@ class CompanyExtractor:
             'quarterly report', 'financial statements', 'audited financials'
         ]
 
-    def extract_company_name(self, text: str, filename: str = "") -> Dict[str, Any]:
+    def extract_company_name(self, text: str, filename: str = "", ai_config: dict = None) -> Dict[str, Any]:
         """
         Extract company name from document text using multiple strategies
         
@@ -89,7 +109,7 @@ class CompanyExtractor:
             repeated_companies = self._extract_repeated_names(text)
             
             # Strategy 5: Use AI to identify the main company
-            ai_company = self._extract_with_ai(text[:3000])  # First 3000 chars for speed
+            ai_company = self._extract_with_ai(text[:3000], ai_config=ai_config)  # First 3000 chars for speed
             
             # Combine and rank results
             candidates = self._rank_candidates([
@@ -206,7 +226,7 @@ class CompanyExtractor:
         
         return repeated[:10]
 
-    def _extract_with_ai(self, text: str) -> Optional[str]:
+    def _extract_with_ai(self, text: str, ai_config: dict = None) -> Optional[str]:
         """Use AI to identify the main company name"""
         try:
             prompt = f"""
@@ -221,7 +241,7 @@ class CompanyExtractor:
             Respond with ONLY the company name, or "NONE" if no clear company can be identified.
             """
             
-            company_name = get_ai_completion(prompt)
+            company_name = get_ai_completion(prompt, ai_config=ai_config)
             return company_name if company_name and company_name != "NONE" else None
             
         except Exception as e:

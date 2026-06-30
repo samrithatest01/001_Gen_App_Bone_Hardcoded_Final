@@ -556,7 +556,7 @@ def get_embeddings(texts, ai_config=None):
         logger.error(f"Failed to create vector store: {str(e)}")
         raise
 
-def search_vector_store(query, vector_store, top_k=5, filter_doc_id=None, include_metadata=False):
+def search_vector_store(query, vector_store, top_k=5, filter_doc_id=None, include_metadata=False, ai_config=None):
     """
     Search the vector store for chunks similar to the query.
     Returns the top_k most similar chunks with optional metadata.
@@ -569,10 +569,16 @@ def search_vector_store(query, vector_store, top_k=5, filter_doc_id=None, includ
     - include_metadata: If True, return chunks with metadata (for visualization)
     """
     try:
-        # Get embedding for the query
-        query_embedding, _ = get_embeddings([query])
+        # Get embedding for the query using the same provider as stored docs
+        query_embedding, _ = get_embeddings([query], ai_config=ai_config)
         query_embedding = query_embedding[0]
-        
+
+        use_azure = (
+            ai_config is not None
+            and ai_config.get("provider") == "azure_openai"
+            and ai_config.get("embedding_model")
+        )
+
         # Use pgvector search if available
         if vector_store.get("pgvector") and is_database_available():
             logger.info("Using pgvector database search")
@@ -585,7 +591,8 @@ def search_vector_store(query, vector_store, top_k=5, filter_doc_id=None, includ
             search_results = search_similar_chunks(
                 query_embedding=query_embedding,
                 session_id=session_id,
-                top_k=top_k
+                top_k=top_k,
+                use_azure=use_azure,
             )
             
             # Convert pgvector results to expected format

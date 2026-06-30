@@ -16,6 +16,14 @@ class Settings(BaseSettings):
     OLLAMA_CHAT_MODEL: str = os.environ.get("OLLAMA_CHAT_MODEL", "qwen2.5:32b")
     OLLAMA_EMBEDDING_MODEL: str = os.environ.get("OLLAMA_EMBEDDING_MODEL", "mxbai-embed-large")
     
+    # Azure OpenAI — takes priority over Ollama when AZURE_OPENAI_ENDPOINT is set
+    AZURE_OPENAI_ENDPOINT: str = os.environ.get("AZURE_OPENAI_ENDPOINT", "")
+    AZURE_OPENAI_KEY: str = os.environ.get("AZURE_OPENAI_KEY", "")
+    AZURE_OPENAI_CHAT_MODEL: str = os.environ.get("AZURE_OPENAI_CHAT_MODEL", "")
+    AZURE_OPENAI_EMBED_MODEL: str = os.environ.get("AZURE_OPENAI_EMBED_MODEL", "")
+    AZURE_OPENAI_CHAT_API_VERSION: str = os.environ.get("AZURE_OPENAI_CHAT_API_VERSION", "2024-12-01-preview")
+    AZURE_OPENAI_EMBED_API_VERSION: str = os.environ.get("AZURE_OPENAI_EMBED_API_VERSION", "2024-02-01")
+
     # Legacy OpenAI placeholders (to avoid breaking imports)
     OPENAI_API_KEY: str = OLLAMA_API_KEY
     OPENAI_CHAT_MODEL: str = OLLAMA_CHAT_MODEL
@@ -42,3 +50,17 @@ class Settings(BaseSettings):
         extra = "ignore"  # Ignore extra environment variables
 
 settings = Settings()
+
+def get_default_ai_config() -> dict | None:
+    """Return Azure OpenAI ai_config when env vars are set, else None (Ollama fallback)."""
+    if settings.AZURE_OPENAI_ENDPOINT and settings.AZURE_OPENAI_KEY and settings.AZURE_OPENAI_CHAT_MODEL:
+        return {
+            "provider": "azure_openai",
+            "endpoint": settings.AZURE_OPENAI_ENDPOINT,
+            "api_key": settings.AZURE_OPENAI_KEY,
+            "chat_model": settings.AZURE_OPENAI_CHAT_MODEL,
+            "chat_api_version": settings.AZURE_OPENAI_CHAT_API_VERSION,
+            "embedding_model": settings.AZURE_OPENAI_EMBED_MODEL,
+            "embedding_api_version": settings.AZURE_OPENAI_EMBED_API_VERSION,
+        }
+    return None
