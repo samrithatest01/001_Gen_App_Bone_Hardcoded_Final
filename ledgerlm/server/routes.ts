@@ -3710,10 +3710,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       return next();
     }
 
-    // Check if user is a domain admin
-    const domain = await storage.getDomainByAdminEmail(
-      user.username.toLowerCase(),
-    );
+    // Check if user is a domain admin — first check the primary adminEmail on the domain,
+    // then fall back to the domain_users table (covers additional admins added later)
+    let domain = await storage.getDomainByAdminEmail(user.username.toLowerCase());
+
+    if (!domain) {
+      const domainUser = await storage.getDomainUserByEmail(user.username.toLowerCase());
+      if (domainUser && domainUser.role === 'admin') {
+        domain = await storage.getDomain(domainUser.domainId);
+      }
+    }
+
     if (!domain) {
       return res
         .status(403)
